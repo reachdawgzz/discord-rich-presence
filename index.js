@@ -13,7 +13,14 @@ const {
   ButtonStyle
 } = require('discord.js');
 const { startVoiceStay } = require('./voiceStay');
-const { enqueueSong, skipSong, stopMusic, getQueueStatus } = require('./music');
+const {
+  enqueueSong,
+  skipSong,
+  stopMusic,
+  getQueueStatus,
+  setLoopMode,
+  setAutoPlay
+} = require('./music');
 
 const client = new Client({
   intents: [
@@ -96,6 +103,31 @@ const commands = [
   new SlashCommandBuilder()
     .setName('queue')
     .setDescription('Show the current song and upcoming queue'),
+
+  new SlashCommandBuilder()
+    .setName('loop')
+    .setDescription('Set loop mode for the current song or queue')
+    .addStringOption(option =>
+      option
+        .setName('mode')
+        .setDescription('off, track, or queue')
+        .setRequired(true)
+        .addChoices(
+          { name: 'off', value: 'off' },
+          { name: 'track', value: 'track' },
+          { name: 'queue', value: 'queue' }
+        )
+    ),
+
+  new SlashCommandBuilder()
+    .setName('autoplay')
+    .setDescription('Turn auto-play based on the music style on or off')
+    .addBooleanOption(option =>
+      option
+        .setName('enabled')
+        .setDescription('Enable or disable auto-play')
+        .setRequired(true)
+    ),
 
   new SlashCommandBuilder()
     .setName('kick')
@@ -360,15 +392,31 @@ client.on(Events.InteractionCreate, async (interaction) => {
     await interaction.reply('Stopped music and cleared the queue (still staying in voice).').catch(() => {});
   }
 
+  if (interaction.commandName === 'loop') {
+    const mode = interaction.options.getString('mode', true);
+    const updated = setLoopMode(mode);
+    await interaction.reply(`Loop mode set to **${updated}**.`).catch(() => {});
+  }
+
+  if (interaction.commandName === 'autoplay') {
+    const enabled = interaction.options.getBoolean('enabled', true);
+    const updated = setAutoPlay(enabled);
+    const status = getQueueStatus();
+    await interaction.reply(
+      `Auto-play is now **${updated ? 'ON' : 'OFF'}** (current loop: **${status.loopMode}**).`
+    ).catch(() => {});
+  }
+
   if (interaction.commandName === 'queue') {
-    const { current, upcoming } = getQueueStatus();
+    const { current, upcoming, loopMode, autoPlay } = getQueueStatus();
     if (!current && upcoming.length === 0) {
-      return interaction.reply('Queue is empty.').catch(() => {});
+      return interaction.reply(`Queue is empty. (Loop: **${loopMode}** | AutoPlay: **${autoPlay ? 'ON' : 'OFF'}**)`).catch(() => {});
     }
     const list = upcoming.slice(0, 10).map((t, i) => `${i + 1}. ${t.title}`).join('\n');
     await interaction.reply(
       `**Now Playing:** ${current ? current.title : 'None'}\n` +
-      (upcoming.length ? `**Up Next:**\n${list}` : '**Up Next:** Nothing')
+      (upcoming.length ? `**Up Next:**\n${list}\n` : '**Up Next:** Nothing\n') +
+      `**Loop:** ${loopMode} | **AutoPlay:** ${autoPlay ? 'ON' : 'OFF'}`
     ).catch(() => {});
   }
 
