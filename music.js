@@ -31,11 +31,45 @@ const player = createAudioPlayer({
 attachAudioPlayer(player);
 
 const queue = [];
+const recentAutoQueries = [];
 let currentTrack = null;
+let lastGoodTrack = null;
 let activeChannel = null;
 let activeFfmpeg = null;
 let activeYtdlp = null;
 let playingSince = 0;
+let isAdvancing = false;
+
+// 'off' | 'track' | 'queue'
+let loopMode = 'off';
+let autoPlay = false;
+
+const VIBE_POOL = [
+  {
+    keywords: ['wave to earth', 'w2e', 'seasons', 'love.', 'bad', 'annie', 'homesick', 'sunny days'],
+    queries: [
+      'wave to earth seasons',
+      'wave to earth bad',
+      'wave to earth love',
+      'korean indie chill acoustic'
+    ]
+  },
+  {
+    keywords: ['newjeans', 'njz', 'k-pop', 'kpop'],
+    queries: [
+      'newjeans ditto',
+      'newjeans attention',
+      'chill korean rnb'
+    ]
+  },
+  {
+    keywords: ['lofi', 'lo-fi', 'chill', 'study', 'ambient'],
+    queries: [
+      'lofi hip hop chill beats',
+      'late night lofi chill'
+    ]
+  }
+];
 
 function killActiveProcesses() {
   if (activeYtdlp && !activeYtdlp.killed) {
@@ -46,6 +80,132 @@ function killActiveProcesses() {
     activeFfmpeg.kill('SIGKILL');
     activeFfmpeg = null;
   }
+}
+
+function shuffleArray(items) {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function isSoundCloudPlaylistUrl(input) {
+  return /^https?:\/\/(www\.|m\.|on\.)?soundcloud\.com\/[^/]+\/sets\/[^/?#]+/i.test(input.trim());
+}
+
+function isSoundCloudUrl(input) {
+  return /^https?:\/\/(www\.|m\.|on\.)?soundcloud\.com\//i.test(input.trim());
+}
+
+function isDirectAudioUrl(input) {
+  return /^https?:\/\/.+\.(mp3|ogg|wav|m4a|flac)(\?.*)?$/i.test(input.trim());
+}
+
+function runYtdlpJson(args) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(ytdlpBinary, [
+      ...args,
+      '--dump-single-json',
+      '--no-warnings',
+      '--no-check-certificates'
+    ]);
+
+    let stdout = '';
+    let stderr = '';
+
+    proc.stdout.on('data', (chunk) => {
+      stdout += chunk.toString();
+    });
+
+    proc.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
+
+    proc.on('error', (err) => reject(err));
+
+    proc.on('close', (code) => {
+      if (!stdout.trim()) {
+        return reject(new Error(stderr.trim() || `yt-dlp exited with code ${code}`));
+      }
+      try {
+        resolve(JSON.parse(stdout));
+      } catch (err) {
+        reject(new Error(`Failed to parse yt-dlp metadata: ${err.message}`));
+      }
+    });
+  });
+}
+
+function formatTrackTitle(info, fallback) {
+  const title = (info?.title || '').trim();
+  const uploader = (info?.uploader || info?.artist || '').trim();
+  if (title && uploader && !title.toLowerCase().includes(uploader.toLowerCase())) {
+    return `${uploader} - ${title}`;
+  }
+  return title || fallback;
+}
+
+async function resolveSoundCloudInput(input, requestedBy, options = {}) {
+  const trimmed = input.trim();
+
+  if (isSoundCloudPlaylistUrl(trimmed)) {
+    const data = await runYtdlpJson([trimmed, '--flat-playlist']);
+    const rawEntries = Array.isArray(data?.entries) ? data.entries : [];
+    const playlistName = (data?.title || 'SoundCloud Playlist').trim();
+
+    let tracks = rawEntries
+      .map((entry) => {
+        const entryUrl = entry?.webpage_url || entry?.url;
+        if (!entryUrl) return null;
+        const fullUrl = entryUrl.startsWith('http')
+          ? entryUrl
+          : `https://soundcloud.com/${entryUrl.replace(/^\/+/, '')}`;
+        return {
+          title: formatTrackTitle(entry, 'SoundCloud Track'),
+          url: fullUrl,
+          searchQuery: `${playlistName} ${entry?.title || ''}`.trim(),
+          requestedBy,
+          playlistName,
+          isDirectAudio: false,
+          isToneTest: false,
+          isAutoPlay: Boolean(options.isAutoPlay)
+        };
+      })
+      .filter(Boolean);
+
+    if (!tracks.length) {
+      throw new Error('Could not find any playable tracks in that SoundCloud playlist.');
+    }
+
+    if (options.shuffle) {
+      tracks = shuffleArray(tracks);
+    }
+
+    return { playlistName, tracks };
+  }
+
+  const target = isSoundCloudUrl(trimmed) ? trimmed : `scsearch1:${trimmed}`;
+  const info = await runYtdlpJson([target, '--no-playlist']);
+  const firstEntry = Array.isArray(info?.entries) ? info.entries[0] : info;
+  const resolvedUrl = firstEntry?.webpage_url || firstEntry?.url || target;
+
+  return {
+    playlistName: null,
+    tracks: [
+      {
+        title: formatTrackTitle(firstEntry, trimmed),
+        url: resolvedUrl,
+        searchQuery: trimmed,
+        requestedBy,
+        playlistName: null,
+        isDirectAudio: false,
+        isToneTest: false,
+        isAutoPlay: Boolean(options.isAutoPlay)
+      }
+    ]
+  };
 }
 
 function spawnPcmFfmpeg(inputArgs) {
@@ -146,9 +306,7 @@ function createYtdlpPipeStream(target) {
 
   ytdlp.stdout.pipe(ffmpeg.stdin);
 
-  ffmpeg.stdin.on('error', () => {
-    // Ignore EPIPE when ffmpeg closes early
-  });
+  ffmpeg.stdin.on('error', () => {});
 
   ffmpeg.stderr.on('data', (chunk) => {
     const msg = chunk.toString().trim();
@@ -168,18 +326,61 @@ function createYtdlpPipeStream(target) {
   return ffmpeg.stdout;
 }
 
-async function playNext() {
-  if (queue.length === 0) {
-    currentTrack = null;
-    killActiveProcesses();
-    player.stop();
-    return;
-  }
+function buildAutoPlayTrack(seedTrack) {
+  if (!seedTrack || seedTrack.isToneTest) return null;
 
-  currentTrack = queue.shift();
-  console.log(`[Music] Starting: ${currentTrack.title}`);
+  const text = `${seedTrack.title || ''} ${seedTrack.searchQuery || ''}`.toLowerCase();
+  const matched = VIBE_POOL.find((group) =>
+    group.keywords.some((kw) => text.includes(kw))
+  );
+
+  const pool = matched
+    ? matched.queries
+    : [seedTrack.searchQuery || seedTrack.title].filter(Boolean);
+
+  const nextQuery =
+    pool.find((q) => !recentAutoQueries.includes(q.toLowerCase())) ||
+    pool[Math.floor(Math.random() * pool.length)];
+
+  if (!nextQuery) return null;
+
+  recentAutoQueries.push(nextQuery.toLowerCase());
+  if (recentAutoQueries.length > 10) recentAutoQueries.shift();
+
+  return {
+    title: `AutoPlay: ${nextQuery}`,
+    url: null,
+    searchQuery: nextQuery,
+    requestedBy: 'AutoPlay',
+    playlistName: null,
+    isDirectAudio: false,
+    isToneTest: false,
+    isAutoPlay: true
+  };
+}
+
+async function playNext() {
+  if (isAdvancing) return;
+  isAdvancing = true;
 
   try {
+    if (queue.length === 0 && autoPlay && lastGoodTrack) {
+      const autoTrack = buildAutoPlayTrack(lastGoodTrack);
+      if (autoTrack) {
+        queue.push(autoTrack);
+      }
+    }
+
+    if (queue.length === 0) {
+      currentTrack = null;
+      killActiveProcesses();
+      player.stop(true);
+      return;
+    }
+
+    currentTrack = queue.shift();
+    console.log(`[Music] Starting: ${currentTrack.title}`);
+
     const connection = getVoiceConnection();
     if (!connection) {
       throw new Error('Bot is not connected to voice channel 1409163859939557429.');
@@ -214,12 +415,18 @@ async function playNext() {
     }
   } catch (err) {
     console.error('[Music Stream Error]:', err);
-    if (activeChannel) {
-      activeChannel.send(`Failed to play **${currentTrack.title}**: \`${err.message.slice(0, 200)}\``).catch(() => {});
+    if (activeChannel && currentTrack) {
+      activeChannel
+        .send(`Skipped **${currentTrack.title}**: \`${err.message.slice(0, 180)}\``)
+        .catch(() => {});
     }
     currentTrack = null;
+    isAdvancing = false;
     await playNext();
+    return;
   }
+
+  isAdvancing = false;
 }
 
 player.on(AudioPlayerStatus.Playing, () => {
@@ -231,18 +438,36 @@ player.on(AudioPlayerStatus.Idle, () => {
   const durationMs = playingSince ? Date.now() - playingSince : 0;
   playingSince = 0;
   console.log(`[AudioPlayer] State: IDLE (played for ${durationMs}ms)`);
+
+  const finishedTrack = currentTrack;
+  currentTrack = null;
+
+  if (finishedTrack && !finishedTrack.isToneTest && durationMs >= 1500) {
+    lastGoodTrack = { ...finishedTrack };
+    if (loopMode === 'track') {
+      queue.unshift({ ...finishedTrack });
+    } else if (loopMode === 'queue') {
+      queue.push({ ...finishedTrack });
+    }
+  } else if (finishedTrack && !finishedTrack.isToneTest && durationMs < 1500) {
+    console.warn(`[Music] "${finishedTrack.title}" ended too fast (${durationMs}ms) — skipping.`);
+  }
+
   playNext();
 });
 
 player.on('error', (err) => {
   console.error('[AudioPlayer Error]:', err);
   if (activeChannel && currentTrack) {
-    activeChannel.send(`Playback error on **${currentTrack.title}**: \`${err.message.slice(0, 180)}\``).catch(() => {});
+    activeChannel
+      .send(`Playback error on **${currentTrack.title}**: \`${err.message.slice(0, 180)}\``)
+      .catch(() => {});
   }
+  currentTrack = null;
   playNext();
 });
 
-async function enqueueSong(query, requestedBy, textChannel = null) {
+async function enqueueSong(query, requestedBy, textChannel = null, options = {}) {
   if (textChannel) activeChannel = textChannel;
   const trimmed = query.trim();
 
@@ -252,60 +477,65 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
       url: null,
       searchQuery: 'testtone',
       requestedBy,
+      playlistName: null,
       isDirectAudio: false,
-      isToneTest: true
+      isToneTest: true,
+      isAutoPlay: false
     };
     queue.push(track);
-    if (!currentTrack) await playNext();
-    return track;
+    if (!currentTrack && !isAdvancing) await playNext();
+    return { tracks: [track], playlistName: null };
   }
 
-  if (/^https?:\/\/.+\.(mp3|ogg|wav|m4a|flac)(\?.*)?$/i.test(trimmed)) {
+  if (isDirectAudioUrl(trimmed)) {
     const track = {
-      title: trimmed.split('/').pop().split('?')[0],
+      title: decodeURIComponent(trimmed.split('/').pop().split('?')[0]),
       url: trimmed,
       searchQuery: trimmed,
       requestedBy,
+      playlistName: null,
       isDirectAudio: true,
-      isToneTest: false
+      isToneTest: false,
+      isAutoPlay: false
     };
     queue.push(track);
-    if (!currentTrack) await playNext();
-    return track;
+    if (!currentTrack && !isAdvancing) await playNext();
+    return { tracks: [track], playlistName: null };
   }
 
-  if (/^https?:\/\/(m\.|on\.)?soundcloud\.com\//i.test(trimmed)) {
-    const track = {
-      title: trimmed,
-      url: trimmed,
-      searchQuery: trimmed,
-      requestedBy,
-      isDirectAudio: false,
-      isToneTest: false
-    };
-    queue.push(track);
-    if (!currentTrack) await playNext();
-    return track;
+  const resolved = await resolveSoundCloudInput(trimmed, requestedBy, options);
+  queue.push(...resolved.tracks);
+  if (!currentTrack && !isAdvancing) await playNext();
+  return resolved;
+}
+
+function shuffleQueue() {
+  if (queue.length < 2) return queue.length;
+  const shuffled = shuffleArray(queue);
+  queue.length = 0;
+  queue.push(...shuffled);
+  return queue.length;
+}
+
+function setLoopMode(mode) {
+  const normalized = String(mode || '').toLowerCase();
+  if (!['off', 'track', 'queue'].includes(normalized)) {
+    throw new Error('Loop mode must be "off", "track", or "queue".');
   }
+  loopMode = normalized;
+  return loopMode;
+}
 
-  const track = {
-    title: `SoundCloud: ${trimmed}`,
-    url: null,
-    searchQuery: trimmed,
-    requestedBy,
-    isDirectAudio: false,
-    isToneTest: false
-  };
-
-  queue.push(track);
-  if (!currentTrack) await playNext();
-  return track;
+function setAutoPlay(enabled) {
+  autoPlay = Boolean(enabled);
+  return autoPlay;
 }
 
 function skipSong() {
-  if (!currentTrack) return null;
-  const skipped = currentTrack.title;
+  if (!currentTrack && queue.length === 0) return null;
+  const skipped = currentTrack ? currentTrack.title : queue[0].title;
   killActiveProcesses();
+  currentTrack = null;
   player.stop(true);
   return skipped;
 }
@@ -313,6 +543,7 @@ function skipSong() {
 function stopMusic() {
   queue.length = 0;
   currentTrack = null;
+  lastGoodTrack = null;
   killActiveProcesses();
   player.stop(true);
 }
@@ -320,8 +551,18 @@ function stopMusic() {
 function getQueueStatus() {
   return {
     current: currentTrack,
-    upcoming: [...queue]
+    upcoming: [...queue],
+    loopMode,
+    autoPlay
   };
 }
 
-module.exports = { enqueueSong, skipSong, stopMusic, getQueueStatus };
+module.exports = {
+  enqueueSong,
+  skipSong,
+  stopMusic,
+  shuffleQueue,
+  getQueueStatus,
+  setLoopMode,
+  setAutoPlay
+};
