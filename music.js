@@ -6,21 +6,13 @@ const {
   StreamType
 } = require('@discordjs/voice');
 const { spawn } = require('child_process');
-const path = require('path');
+const youtubedl = require('yt-dlp-exec');
 const ffmpegPath = require('ffmpeg-static');
 const {
   attachAudioPlayer,
   getVoiceConnection,
   isVoiceReady
 } = require('./voiceStay');
-
-const ytdlpBinary = path.join(
-  process.cwd(),
-  'node_modules',
-  'yt-dlp-exec',
-  'bin',
-  process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp'
-);
 
 const player = createAudioPlayer({
   behaviors: {
@@ -31,62 +23,28 @@ const player = createAudioPlayer({
 attachAudioPlayer(player);
 
 const queue = [];
-const recentQueries = [];
 let currentTrack = null;
-let lastPlayedTrack = null;
 let activeChannel = null;
 let activeFfmpeg = null;
-let activeYtdlp = null;
 let playingSince = 0;
 
 // 'off' | 'track' | 'queue'
 let loopMode = 'off';
-let autoPlay = true;
+let autoPlay = false;
 
-// Customize matching queries or direct audio URLs by style/vibe
-const VIBE_RECOMMENDATIONS = [
-  {
-    keywords: ['wave to earth', 'w2e', 'seasons', 'love.', 'bad', 'annie', 'homesick'],
-    suggestions: [
-      'wave to earth seasons',
-      'wave to earth bad',
-      'wave to earth sunny days',
-      'korean indie chill acoustic'
-    ]
-  },
-  {
-    keywords: ['lofi', 'lo-fi', 'chill', 'study', 'relax', 'ambient'],
-    suggestions: [
-      'lofi hip hop chill beats',
-      'late night lofi study',
-      'soft ambient piano chill'
-    ]
-  },
-  {
-    keywords: ['acoustic', 'indie', 'folk', 'guitar', 'soft'],
-    suggestions: [
-      'indie acoustic guitar',
-      'soft indie folk songs',
-      'chill acoustic cafe'
-    ]
-  }
-];
-
-function killActiveProcesses() {
-  if (activeYtdlp && !activeYtdlp.killed) {
-    activeYtdlp.kill('SIGKILL');
-    activeYtdlp = null;
-  }
+function killActiveFfmpeg() {
   if (activeFfmpeg && !activeFfmpeg.killed) {
     activeFfmpeg.kill('SIGKILL');
     activeFfmpeg = null;
   }
 }
 
-function spawnPcmFfmpeg(inputArgs) {
+function createToneFfmpegStream(seconds = 8) {
+  killActiveFfmpeg();
+
   const ffmpeg = spawn(ffmpegPath, [
-    ...inputArgs,
-    '-analyzeduration', '0',
+    '-f', 'lavfi',
+    '-i', `sine=frequency=440:duration=${seconds}`,
     '-loglevel', 'warning',
     '-f', 's16le',
     '-ar', '48000',
@@ -98,73 +56,25 @@ function spawnPcmFfmpeg(inputArgs) {
 
   ffmpeg.stderr.on('data', (chunk) => {
     const msg = chunk.toString().trim();
-    if (msg) console.error('[ffmpeg stderr]:', msg);
+    if (msg) console.error('[ffmpeg tone stderr]:', msg);
   });
 
   ffmpeg.on('error', (err) => {
-    console.error('[ffmpeg spawn error]:', err);
-  });
-
-  ffmpeg.on('close', (code, signal) => {
-    if (code && code !== 0 && signal !== 'SIGKILL') {
-      console.error(`[ffmpeg exited]: code=${code} signal=${signal}`);
-    }
+    console.error('[ffmpeg tone spawn error]:', err);
   });
 
   return ffmpeg.stdout;
 }
 
-function createToneFfmpegStream(seconds = 8) {
-  killActiveProcesses();
-  return spawnPcmFfmpeg([
-    '-f', 'lavfi',
-    '-i', `sine=frequency=440:duration=${seconds}`
-  ]);
-}
+function createUrlFfmpegStream(inputUrl) {
+  killActiveFfmpeg();
 
-function createDirectUrlFfmpegStream(inputUrl) {
-  killActiveProcesses();
-  return spawnPcmFfmpeg([
+  const ffmpeg = spawn(ffmpegPath, [
     '-reconnect', '1',
     '-reconnect_streamed', '1',
     '-reconnect_delay_max', '5',
-    '-user_agent', 'Mozilla/5.0',
-    '-i', inputUrl
-  ]);
-}
-
-function createYtdlpPipeStream(target) {
-  killActiveProcesses();
-
-  const ytdlp = spawn(ytdlpBinary, [
-    target,
-    '-f', 'bestaudio/best',
-    '--no-playlist',
-    '--no-check-certificates',
-    '-o', '-',
-    '--quiet',
-    '--no-warnings'
-  ]);
-
-  activeYtdlp = ytdlp;
-
-  ytdlp.stderr.on('data', (chunk) => {
-    const msg = chunk.toString().trim();
-    if (msg) console.error('[yt-dlp stderr]:', msg);
-  });
-
-  ytdlp.on('error', (err) => {
-    console.error('[yt-dlp spawn error]:', err);
-  });
-
-  ytdlp.on('close', (code, signal) => {
-    if (code && code !== 0 && signal !== 'SIGKILL') {
-      console.error(`[yt-dlp exited]: code=${code} signal=${signal}`);
-    }
-  });
-
-  const ffmpeg = spawn(ffmpegPath, [
-    '-i', 'pipe:0',
+    '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    '-i', inputUrl,
     '-analyzeduration', '0',
     '-loglevel', 'warning',
     '-f', 's16le',
@@ -174,14 +84,6 @@ function createYtdlpPipeStream(target) {
   ]);
 
   activeFfmpeg = ffmpeg;
-
-  ytdlp.stdout.on('error', (err) => {
-    console.error('[yt-dlp stdout error]:', err);
-  });
-
-  ytdlp.stdout.pipe(ffmpeg.stdin);
-
-  ffmpeg.stdin.on('error', () => {});
 
   ffmpeg.stderr.on('data', (chunk) => {
     const msg = chunk.toString().trim();
@@ -201,99 +103,39 @@ function createYtdlpPipeStream(target) {
   return ffmpeg.stdout;
 }
 
-function buildAutoPlayTrack(sourceTrack) {
-  if (!sourceTrack || sourceTrack.isToneTest) return null;
+async function resolveSoundCloudUrl(target) {
+  const output = await youtubedl(target, {
+    getUrl: true,
+    format: 'bestaudio/best',
+    noPlaylist: true,
+    quiet: true,
+    noWarnings: true,
+    noCheckCertificates: true
+  });
 
-  const basis = `${sourceTrack.title || ''} ${sourceTrack.searchQuery || ''}`.toLowerCase();
-  const matchedGroup = VIBE_RECOMMENDATIONS.find((group) =>
-    group.keywords.some((kw) => basis.includes(kw))
-  );
+  const lines = String(output)
+    .trim()
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
 
-  const candidates = matchedGroup
-    ? matchedGroup.suggestions
-    : [sourceTrack.searchQuery || sourceTrack.title].filter(Boolean);
-
-  const nextQuery =
-    candidates.find((q) => !recentQueries.includes(q.toLowerCase())) ||
-    candidates[Math.floor(Math.random() * candidates.length)];
-
-  if (!nextQuery) return null;
-
-  recentQueries.push(nextQuery.toLowerCase());
-  if (recentQueries.length > 15) recentQueries.shift();
-
-  return buildTrackFromInput(nextQuery, 'AutoPlay', { isAutoPlay: true });
-}
-
-function buildTrackFromInput(query, requestedBy, options = {}) {
-  const trimmed = query.trim();
-
-  if (trimmed.toLowerCase() === 'testtone') {
-    return {
-      title: 'Test Audio Tone (440Hz)',
-      url: null,
-      searchQuery: 'testtone',
-      requestedBy,
-      isDirectAudio: false,
-      isToneTest: true,
-      isAutoPlay: Boolean(options.isAutoPlay)
-    };
+  const directUrl = lines.find((line) => line.startsWith('http'));
+  if (!directUrl) {
+    throw new Error('Track is DRM-protected, private, or has no playable stream.');
   }
 
-  if (/^https?:\/\/.+\.(mp3|ogg|wav|m4a|flac)(\?.*)?$/i.test(trimmed)) {
-    return {
-      title: trimmed.split('/').pop().split('?')[0],
-      url: trimmed,
-      searchQuery: trimmed,
-      requestedBy,
-      isDirectAudio: true,
-      isToneTest: false,
-      isAutoPlay: Boolean(options.isAutoPlay)
-    };
-  }
-
-  if (/^https?:\/\/(m\.|on\.)?soundcloud\.com\//i.test(trimmed)) {
-    return {
-      title: trimmed,
-      url: trimmed,
-      searchQuery: trimmed,
-      requestedBy,
-      isDirectAudio: false,
-      isToneTest: false,
-      isAutoPlay: Boolean(options.isAutoPlay)
-    };
-  }
-
-  return {
-    title: options.isAutoPlay ? `AutoPlay: ${trimmed}` : `SoundCloud: ${trimmed}`,
-    url: null,
-    searchQuery: trimmed,
-    requestedBy,
-    isDirectAudio: false,
-    isToneTest: false,
-    isAutoPlay: Boolean(options.isAutoPlay)
-  };
+  return directUrl;
 }
 
 async function playNext() {
   if (queue.length === 0) {
-    if (autoPlay && lastPlayedTrack) {
-      const nextAuto = buildAutoPlayTrack(lastPlayedTrack);
-      if (nextAuto) {
-        queue.push(nextAuto);
-      }
-    }
-  }
-
-  if (queue.length === 0) {
     currentTrack = null;
-    killActiveProcesses();
+    killActiveFfmpeg();
     player.stop();
     return;
   }
 
   currentTrack = queue.shift();
-  lastPlayedTrack = { ...currentTrack };
   console.log(`[Music] Starting: ${currentTrack.title}`);
 
   try {
@@ -311,10 +153,11 @@ async function playNext() {
     if (currentTrack.isToneTest) {
       pcmStream = createToneFfmpegStream(8);
     } else if (currentTrack.isDirectAudio) {
-      pcmStream = createDirectUrlFfmpegStream(currentTrack.url);
+      pcmStream = createUrlFfmpegStream(currentTrack.url);
     } else {
       const target = currentTrack.url || `scsearch1:${currentTrack.searchQuery}`;
-      pcmStream = createYtdlpPipeStream(target);
+      const streamUrl = await resolveSoundCloudUrl(target);
+      pcmStream = createUrlFfmpegStream(streamUrl);
     }
 
     const resource = createAudioResource(pcmStream, {
@@ -332,7 +175,7 @@ async function playNext() {
   } catch (err) {
     console.error('[Music Stream Error]:', err);
     if (activeChannel) {
-      activeChannel.send(`Failed to play **${currentTrack.title}**: \`${err.message.slice(0, 200)}\``).catch(() => {});
+      activeChannel.send(`Skipped **${currentTrack.title}**: \`${err.message.slice(0, 180)}\``).catch(() => {});
     }
     currentTrack = null;
     await playNext();
@@ -349,7 +192,8 @@ player.on(AudioPlayerStatus.Idle, () => {
   playingSince = 0;
   console.log(`[AudioPlayer] State: IDLE (played for ${durationMs}ms)`);
 
-  if (currentTrack && !currentTrack.isToneTest) {
+  // Only re-queue on loop if the track actually played for more than 1.5s
+  if (currentTrack && !currentTrack.isToneTest && durationMs > 1500) {
     if (loopMode === 'track') {
       queue.unshift({ ...currentTrack });
     } else if (loopMode === 'queue') {
@@ -372,7 +216,59 @@ player.on('error', (err) => {
 
 async function enqueueSong(query, requestedBy, textChannel = null) {
   if (textChannel) activeChannel = textChannel;
-  const track = buildTrackFromInput(query, requestedBy);
+  const trimmed = query.trim();
+
+  if (trimmed.toLowerCase() === 'testtone') {
+    const track = {
+      title: 'Test Audio Tone (440Hz)',
+      url: null,
+      searchQuery: 'testtone',
+      requestedBy,
+      isDirectAudio: false,
+      isToneTest: true
+    };
+    queue.push(track);
+    if (!currentTrack) await playNext();
+    return track;
+  }
+
+  if (/^https?:\/\/.+\.(mp3|ogg|wav|m4a|flac)(\?.*)?$/i.test(trimmed)) {
+    const track = {
+      title: trimmed.split('/').pop().split('?')[0],
+      url: trimmed,
+      searchQuery: trimmed,
+      requestedBy,
+      isDirectAudio: true,
+      isToneTest: false
+    };
+    queue.push(track);
+    if (!currentTrack) await playNext();
+    return track;
+  }
+
+  if (/^https?:\/\/(m\.|on\.)?soundcloud\.com\//i.test(trimmed)) {
+    const track = {
+      title: trimmed,
+      url: trimmed,
+      searchQuery: trimmed,
+      requestedBy,
+      isDirectAudio: false,
+      isToneTest: false
+    };
+    queue.push(track);
+    if (!currentTrack) await playNext();
+    return track;
+  }
+
+  const track = {
+    title: `SoundCloud: ${trimmed}`,
+    url: null,
+    searchQuery: trimmed,
+    requestedBy,
+    isDirectAudio: false,
+    isToneTest: false
+  };
+
   queue.push(track);
   if (!currentTrack) await playNext();
   return track;
@@ -395,7 +291,7 @@ function setAutoPlay(enabled) {
 function skipSong() {
   if (!currentTrack) return null;
   const skipped = currentTrack.title;
-  killActiveProcesses();
+  killActiveFfmpeg();
   currentTrack = null;
   player.stop(true);
   return skipped;
@@ -404,8 +300,7 @@ function skipSong() {
 function stopMusic() {
   queue.length = 0;
   currentTrack = null;
-  lastPlayedTrack = null;
-  killActiveProcesses();
+  killActiveFfmpeg();
   player.stop(true);
 }
 
