@@ -9,7 +9,11 @@ const { spawn } = require('child_process');
 const YouTube = require('youtube-sr').default;
 const youtubedl = require('yt-dlp-exec');
 const ffmpegPath = require('ffmpeg-static');
-const { attachAudioPlayer, getVoiceConnection } = require('./voiceStay');
+const {
+  attachAudioPlayer,
+  getVoiceConnection,
+  isVoiceReady
+} = require('./voiceStay');
 
 const player = createAudioPlayer({
   behaviors: {
@@ -23,6 +27,7 @@ const queue = [];
 let currentTrack = null;
 let activeChannel = null;
 let activeFfmpeg = null;
+let playingSince = 0;
 
 function killActiveFfmpeg() {
   if (activeFfmpeg && !activeFfmpeg.killed) {
@@ -31,13 +36,41 @@ function killActiveFfmpeg() {
   }
 }
 
-function createFfmpegStream(inputUrl) {
+function createToneFfmpegStream(seconds = 8) {
+  killActiveFfmpeg();
+
+  const ffmpeg = spawn(ffmpegPath, [
+    '-f', 'lavfi',
+    '-i', `sine=frequency=440:duration=${seconds}`,
+    '-loglevel', 'warning',
+    '-f', 's16le',
+    '-ar', '48000',
+    '-ac', '2',
+    'pipe:1'
+  ]);
+
+  activeFfmpeg = ffmpeg;
+
+  ffmpeg.stderr.on('data', (chunk) => {
+    const msg = chunk.toString().trim();
+    if (msg) console.error('[ffmpeg tone stderr]:', msg);
+  });
+
+  ffmpeg.on('error', (err) => {
+    console.error('[ffmpeg tone spawn error]:', err);
+  });
+
+  return ffmpeg.stdout;
+}
+
+function createUrlFfmpegStream(inputUrl) {
   killActiveFfmpeg();
 
   const ffmpeg = spawn(ffmpegPath, [
     '-reconnect', '1',
     '-reconnect_streamed', '1',
     '-reconnect_delay_max', '5',
+    '-headers', 'Referer: https://www.youtube.com/\r\n',
     '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
     '-i', inputUrl,
     '-analyzeduration', '0',
@@ -92,25 +125,29 @@ async function runYtDlpGetUrl(target, extraArgs = {}) {
   return directUrl;
 }
 
-async function resolveAudioUrl(track) {
-  if (track.isDirectAudio) {
-    return track.url;
+async function resolveAudioStream(track) {
+  if (track.isToneTest) {
+    return createToneFfmpegStream(8);
   }
 
-  // Try YouTube URL first if we have one
+  if (track.isDirectAudio) {
+    return createUrlFfmpegStream(track.url);
+  }
+
   if (track.url) {
     try {
-      return await runYtDlpGetUrl(track.url, {
+      const ytUrl = await runYtDlpGetUrl(track.url, {
         extractorArgs: 'youtube:player_client=android,web'
       });
+      return createUrlFfmpegStream(ytUrl);
     } catch (ytErr) {
       console.warn('[YouTube blocked/failed, trying SoundCloud fallback]:', ytErr.message);
     }
   }
 
-  // Fallback to SoundCloud search using title/query
   const searchQuery = track.searchQuery || track.title;
-  return await runYtDlpGetUrl(`scsearch1:${searchQuery}`);
+  const scUrl = await runYtDlpGetUrl(`scsearch1:${searchQuery}`);
+  return createUrlFfmpegStream(scUrl);
 }
 
 async function playNext() {
@@ -130,8 +167,12 @@ async function playNext() {
       throw new Error('Bot is not connected to voice channel 1409163859939557429.');
     }
 
-    const streamUrl = await resolveAudioUrl(currentTrack);
-    const pcmStream = createFfmpegStream(streamUrl);
+    if (!isVoiceReady()) {
+      console.log('[Music] Waiting for voice connection to become READY...');
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+
+    const pcmStream = await resolveAudioStream(currentTrack);
     const resource = createAudioResource(pcmStream, {
       inputType: StreamType.Raw,
       inlineVolume: true
@@ -155,11 +196,14 @@ async function playNext() {
 }
 
 player.on(AudioPlayerStatus.Playing, () => {
+  playingSince = Date.now();
   console.log('[AudioPlayer] State: PLAYING audio packets to VC');
 });
 
 player.on(AudioPlayerStatus.Idle, () => {
-  console.log('[AudioPlayer] State: IDLE');
+  const durationMs = playingSince ? Date.now() - playingSince : 0;
+  playingSince = 0;
+  console.log(`[AudioPlayer] State: IDLE (played for ${durationMs}ms)`);
   playNext();
 });
 
@@ -175,35 +219,48 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
   if (textChannel) activeChannel = textChannel;
   const trimmed = query.trim();
 
-  // 1. Direct audio file URL (.mp3, .ogg, .wav, .m4a, .flac)
+  if (trimmed.toLowerCase() === 'testtone') {
+    const track = {
+      title: 'Test Audio Tone (440Hz)',
+      url: null,
+      searchQuery: 'testtone',
+      requestedBy,
+      isDirectAudio: false,
+      isToneTest: true
+    };
+    queue.push(track);
+    if (!currentTrack) await playNext();
+    return track;
+  }
+
   if (/^https?:\/\/.+\.(mp3|ogg|wav|m4a|flac)(\?.*)?$/i.test(trimmed)) {
     const track = {
       title: trimmed.split('/').pop().split('?')[0],
       url: trimmed,
       searchQuery: trimmed,
       requestedBy,
-      isDirectAudio: true
+      isDirectAudio: true,
+      isToneTest: false
     };
     queue.push(track);
     if (!currentTrack) await playNext();
     return track;
   }
 
-  // 2. Direct URL (YouTube / SoundCloud / etc.)
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
     const track = {
       title: trimmed,
       url: trimmed,
       searchQuery: trimmed,
       requestedBy,
-      isDirectAudio: false
+      isDirectAudio: false,
+      isToneTest: false
     };
     queue.push(track);
     if (!currentTrack) await playNext();
     return track;
   }
 
-  // 3. Search YouTube for title/URL, with fallback query string ready
   let video = null;
   try {
     video = await YouTube.searchOne(trimmed);
@@ -216,7 +273,8 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
     url: video?.url || null,
     searchQuery: trimmed,
     requestedBy,
-    isDirectAudio: false
+    isDirectAudio: false,
+    isToneTest: false
   };
 
   queue.push(track);
