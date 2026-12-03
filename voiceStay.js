@@ -9,9 +9,14 @@ const VOICE_CHANNEL_ID = '1409163859939557429';
 
 let activeConnection = null;
 let activePlayer = null;
+let isReady = false;
 
 function getVoiceConnection() {
   return activeConnection;
+}
+
+function isVoiceReady() {
+  return Boolean(activeConnection && isReady);
 }
 
 function attachAudioPlayer(player) {
@@ -23,6 +28,7 @@ function attachAudioPlayer(player) {
 
 async function startVoiceStay(client) {
   const connect = async () => {
+    isReady = false;
     try {
       const guild = await client.guilds.fetch(GUILD_ID);
       const connection = joinVoiceChannel({
@@ -38,7 +44,16 @@ async function startVoiceStay(client) {
         connection.subscribe(activePlayer);
       }
 
+      connection.on(VoiceConnectionStatus.Ready, () => {
+        isReady = true;
+        if (activePlayer) {
+          connection.subscribe(activePlayer);
+        }
+        console.log(`Voice connection READY in channel ${VOICE_CHANNEL_ID}`);
+      });
+
       connection.on(VoiceConnectionStatus.Disconnected, async () => {
+        isReady = false;
         try {
           await Promise.race([
             entersState(connection, VoiceConnectionStatus.Signalling, 5000),
@@ -50,8 +65,13 @@ async function startVoiceStay(client) {
         }
       });
 
+      connection.on(VoiceConnectionStatus.Destroyed, () => {
+        isReady = false;
+      });
+
       console.log(`Connected to voice channel ${VOICE_CHANNEL_ID}`);
     } catch (err) {
+      isReady = false;
       console.error('Voice connection failed, retrying in 5s:', err);
       setTimeout(connect, 5000);
     }
@@ -60,4 +80,9 @@ async function startVoiceStay(client) {
   await connect();
 }
 
-module.exports = { startVoiceStay, getVoiceConnection, attachAudioPlayer };
+module.exports = {
+  startVoiceStay,
+  getVoiceConnection,
+  isVoiceReady,
+  attachAudioPlayer
+};
