@@ -28,7 +28,6 @@ let activeChannel = null;
 let activeFfmpeg = null;
 let playingSince = 0;
 
-// 'off' | 'track' | 'queue'
 let loopMode = 'off';
 let autoPlay = false;
 
@@ -73,7 +72,7 @@ function createUrlFfmpegStream(inputUrl) {
     '-reconnect', '1',
     '-reconnect_streamed', '1',
     '-reconnect_delay_max', '5',
-    '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    '-user_agent', 'Mozilla/5.0',
     '-i', inputUrl,
     '-analyzeduration', '0',
     '-loglevel', 'warning',
@@ -121,7 +120,7 @@ async function resolveSoundCloudUrl(target) {
 
   const directUrl = lines.find((line) => line.startsWith('http'));
   if (!directUrl) {
-    throw new Error('Track is DRM-protected, private, or has no playable stream.');
+    throw new Error('No playable SoundCloud stream URL returned.');
   }
 
   return directUrl;
@@ -175,7 +174,7 @@ async function playNext() {
   } catch (err) {
     console.error('[Music Stream Error]:', err);
     if (activeChannel) {
-      activeChannel.send(`Skipped **${currentTrack.title}**: \`${err.message.slice(0, 180)}\``).catch(() => {});
+      activeChannel.send(`Failed to play **${currentTrack.title}**: \`${err.message.slice(0, 180)}\``).catch(() => {});
     }
     currentTrack = null;
     await playNext();
@@ -192,8 +191,12 @@ player.on(AudioPlayerStatus.Idle, () => {
   playingSince = 0;
   console.log(`[AudioPlayer] State: IDLE (played for ${durationMs}ms)`);
 
-  // Only re-queue on loop if the track actually played for more than 1.5s
-  if (currentTrack && !currentTrack.isToneTest && durationMs > 1500) {
+  if (currentTrack && !currentTrack.isToneTest && durationMs < 1000) {
+    console.warn(`[Music] Track "${currentTrack.title}" ended too fast (${durationMs}ms) — stream likely blocked or empty.`);
+    if (activeChannel) {
+      activeChannel.send(`Stream ended immediately for **${currentTrack.title}** (${durationMs}ms). Try a direct .mp3 link or \`testtone\`.`).catch(() => {});
+    }
+  } else if (currentTrack && !currentTrack.isToneTest && durationMs >= 1000) {
     if (loopMode === 'track') {
       queue.unshift({ ...currentTrack });
     } else if (loopMode === 'queue') {
