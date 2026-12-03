@@ -30,27 +30,45 @@ function createFfmpegStream(inputUrl) {
     '-reconnect_delay_max', '5',
     '-i', inputUrl,
     '-analyzeduration', '0',
-    '-loglevel', '0',
+    '-loglevel', 'error',
     '-f', 's16le',
     '-ar', '48000',
     '-ac', '2',
     'pipe:1'
   ]);
 
-  ffmpeg.stderr.on('data', () => {});
+  ffmpeg.stderr.on('data', (chunk) => {
+    const msg = chunk.toString().trim();
+    if (msg) console.error('[ffmpeg stderr]:', msg);
+  });
+
+  ffmpeg.on('error', (err) => {
+    console.error('[ffmpeg spawn error]:', err);
+  });
+
   return ffmpeg.stdout;
 }
 
 async function resolveAudioUrl(trackUrl) {
   const output = await youtubedl(trackUrl, {
     getUrl: true,
-    format: 'bestaudio/best',
+    format: 'bestaudio[ext=m4a]/bestaudio/best',
     noPlaylist: true,
     quiet: true,
-    noWarnings: true
+    noWarnings: true,
+    extractorArgs: 'youtube:player_client=android,web'
   });
-  const directUrl = String(output).trim().split('\n')[0];
-  if (!directUrl) throw new Error('yt-dlp returned an empty stream URL.');
+
+  const directUrl = String(output)
+    .trim()
+    .split('\n')
+    .map(line => line.trim())
+    .find(line => line.startsWith('http'));
+
+  if (!directUrl) {
+    throw new Error('yt-dlp returned no playable stream URL (likely blocked by host IP).');
+  }
+
   return directUrl;
 }
 
@@ -62,11 +80,12 @@ async function playNext() {
   }
 
   currentTrack = queue.shift();
+  console.log(`[Music] Starting: ${currentTrack.title}`);
 
   try {
     const connection = getVoiceConnection();
     if (!connection) {
-      throw new Error('Bot is not connected to the voice channel yet.');
+      throw new Error('Bot is not connected to voice channel 1409163859939557429.');
     }
 
     const streamUrl = currentTrack.isDirectAudio
@@ -79,7 +98,7 @@ async function playNext() {
       inlineVolume: true
     });
 
-    resource.volume?.setVolume(0.85);
+    resource.volume?.setVolume(1.0);
     attachAudioPlayer(player);
     player.play(resource);
 
@@ -89,19 +108,27 @@ async function playNext() {
   } catch (err) {
     console.error('[Music Stream Error]:', err);
     if (activeChannel) {
-      activeChannel.send(`Failed to play **${currentTrack.title}**: \`${err.message.slice(0, 180)}\``).catch(() => {});
+      activeChannel.send(`Failed to play **${currentTrack.title}**: \`${err.message.slice(0, 200)}\``).catch(() => {});
     }
     currentTrack = null;
     await playNext();
   }
 }
 
+player.on(AudioPlayerStatus.Playing, () => {
+  console.log('[AudioPlayer] State: PLAYING audio packets to VC');
+});
+
 player.on(AudioPlayerStatus.Idle, () => {
+  console.log('[AudioPlayer] State: IDLE');
   playNext();
 });
 
 player.on('error', (err) => {
   console.error('[AudioPlayer Error]:', err);
+  if (activeChannel && currentTrack) {
+    activeChannel.send(`Playback error on **${currentTrack.title}**: \`${err.message.slice(0, 180)}\``).catch(() => {});
+  }
   playNext();
 });
 
@@ -109,7 +136,7 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
   if (textChannel) activeChannel = textChannel;
   const trimmed = query.trim();
 
-  // 1. Direct MP3 / OGG / WAV / Discord attachment URL
+  // 1. Direct MP3 / OGG / WAV / M4A / FLAC URL
   if (/^https?:\/\/.+\.(mp3|ogg|wav|m4a|flac)(\?.*)?$/i.test(trimmed)) {
     const track = {
       title: trimmed.split('/').pop().split('?')[0],
@@ -122,7 +149,7 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
     return track;
   }
 
-  // 2. Direct YouTube or SoundCloud URL
+  // 2. Direct URL (YouTube / SoundCloud / etc.)
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
     const track = {
       title: trimmed,
