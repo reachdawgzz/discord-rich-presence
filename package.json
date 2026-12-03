@@ -1,14 +1,16 @@
 {
-  "name": "discord-status-bot",
+  "name": "discord-rich-presence",
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
   "dependencies": {
-    "discord.js": "^14.26.2",
-    "@discordjs/voice": "^0.18.0",
-    "libsodium-wrappers": "^0.7.9",
-    "opusscript": "^0.0.7"
+    "@discordjs/voice": "^0.19.0",
+    "discord.js": "^14.18.0",
+    "ffmpeg-static": "^5.2.0",
+    "opusscript": "^0.1.1",
+    "play-dl": "^1.9.7"
   }
 }
+
