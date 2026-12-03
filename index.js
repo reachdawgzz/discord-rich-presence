@@ -13,14 +13,7 @@ const {
   ButtonStyle
 } = require('discord.js');
 const { startVoiceStay } = require('./voiceStay');
-const {
-  enqueueSong,
-  skipSong,
-  stopMusic,
-  getQueueStatus,
-  setLoopMode,
-  setAutoPlay
-} = require('./music');
+const { enqueueSong, skipSong, stopMusic, getQueueStatus } = require('./music');
 
 const client = new Client({
   intents: [
@@ -87,7 +80,7 @@ function isOwnerOrAdmin(interaction) {
 const commands = [
   new SlashCommandBuilder()
     .setName('play')
-    .setDescription('Play a song by name, SoundCloud URL, or MP3 link')
+    .setDescription('Play a song by name, SoundCloud/YouTube URL, or MP3 link')
     .addStringOption(option =>
       option.setName('song').setDescription('Song name or link').setRequired(true)
     ),
@@ -99,28 +92,6 @@ const commands = [
   new SlashCommandBuilder()
     .setName('stop')
     .setDescription('Stop music and clear the queue'),
-
-  new SlashCommandBuilder()
-    .setName('loop')
-    .setDescription('Set loop mode (off, track, or queue)')
-    .addStringOption(option =>
-      option
-        .setName('mode')
-        .setDescription('Choose off, track, or queue')
-        .setRequired(true)
-        .addChoices(
-          { name: 'off', value: 'off' },
-          { name: 'track', value: 'track' },
-          { name: 'queue', value: 'queue' }
-        )
-    ),
-
-  new SlashCommandBuilder()
-    .setName('autoplay')
-    .setDescription('Turn auto-play based on the music style on or off')
-    .addBooleanOption(option =>
-      option.setName('enabled').setDescription('Enable or disable auto-play').setRequired(true)
-    ),
 
   new SlashCommandBuilder()
     .setName('queue')
@@ -389,33 +360,15 @@ client.on(Events.InteractionCreate, async (interaction) => {
     await interaction.reply('Stopped music and cleared the queue (still staying in voice).').catch(() => {});
   }
 
-  if (interaction.commandName === 'loop') {
-    const mode = interaction.options.getString('mode', true);
-    const updated = setLoopMode(mode);
-    await interaction.reply(`Loop mode set to **${updated}**.`).catch(() => {});
-  }
-
-  if (interaction.commandName === 'autoplay') {
-    const enabled = interaction.options.getBoolean('enabled', true);
-    const updated = setAutoPlay(enabled);
-    const status = getQueueStatus();
-    await interaction.reply(
-      `Auto-play is now **${updated ? 'ON' : 'OFF'}** (loop: **${status.loopMode}**).`
-    ).catch(() => {});
-  }
-
   if (interaction.commandName === 'queue') {
-    const { current, upcoming, loopMode, autoPlay } = getQueueStatus();
+    const { current, upcoming } = getQueueStatus();
     if (!current && upcoming.length === 0) {
-      return interaction
-        .reply(`Queue is empty. (Loop: **${loopMode}** | AutoPlay: **${autoPlay ? 'ON' : 'OFF'}**)`)
-        .catch(() => {});
+      return interaction.reply('Queue is empty.').catch(() => {});
     }
     const list = upcoming.slice(0, 10).map((t, i) => `${i + 1}. ${t.title}`).join('\n');
     await interaction.reply(
       `**Now Playing:** ${current ? current.title : 'None'}\n` +
-      (upcoming.length ? `**Up Next:**\n${list}\n` : '**Up Next:** Nothing\n') +
-      `**Loop:** ${loopMode} | **AutoPlay:** ${autoPlay ? 'ON' : 'OFF'}`
+      (upcoming.length ? `**Up Next:**\n${list}` : '**Up Next:** Nothing')
     ).catch(() => {});
   }
 
@@ -438,7 +391,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       new ButtonBuilder()
         .setLabel('GitHub')
         .setStyle(ButtonStyle.Link)
-        .setURL('https://github.com/reachdawgzz/discord-rich-presence')
+        .setURL('https://pastebin.com/bkwqb0by')
     );
 
     await interaction.reply({ embeds: [embed], components: [row] }).catch(() => {});
