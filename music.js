@@ -68,15 +68,15 @@ function createFfmpegStream(inputUrl) {
   return ffmpeg.stdout;
 }
 
-async function resolveAudioUrl(trackUrl) {
-  const output = await youtubedl(trackUrl, {
+async function runYtDlpGetUrl(target, extraArgs = {}) {
+  const output = await youtubedl(target, {
     getUrl: true,
-    format: 'bestaudio[ext=m4a]/bestaudio/best',
+    format: 'bestaudio/best',
     noPlaylist: true,
     quiet: true,
     noWarnings: true,
     noCheckCertificates: true,
-    extractorArgs: 'youtube:player_client=android,web'
+    ...extraArgs
   });
 
   const directUrl = String(output)
@@ -86,10 +86,31 @@ async function resolveAudioUrl(trackUrl) {
     .find(line => line.startsWith('http'));
 
   if (!directUrl) {
-    throw new Error('yt-dlp returned no playable stream URL (blocked or unavailable on host).');
+    throw new Error('No playable stream URL returned.');
   }
 
   return directUrl;
+}
+
+async function resolveAudioUrl(track) {
+  if (track.isDirectAudio) {
+    return track.url;
+  }
+
+  // Try YouTube URL first if we have one
+  if (track.url) {
+    try {
+      return await runYtDlpGetUrl(track.url, {
+        extractorArgs: 'youtube:player_client=android,web'
+      });
+    } catch (ytErr) {
+      console.warn('[YouTube blocked/failed, trying SoundCloud fallback]:', ytErr.message);
+    }
+  }
+
+  // Fallback to SoundCloud search using title/query
+  const searchQuery = track.searchQuery || track.title;
+  return await runYtDlpGetUrl(`scsearch1:${searchQuery}`);
 }
 
 async function playNext() {
@@ -109,10 +130,7 @@ async function playNext() {
       throw new Error('Bot is not connected to voice channel 1409163859939557429.');
     }
 
-    const streamUrl = currentTrack.isDirectAudio
-      ? currentTrack.url
-      : await resolveAudioUrl(currentTrack.url);
-
+    const streamUrl = await resolveAudioUrl(currentTrack);
     const pcmStream = createFfmpegStream(streamUrl);
     const resource = createAudioResource(pcmStream, {
       inputType: StreamType.Raw,
@@ -157,10 +175,12 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
   if (textChannel) activeChannel = textChannel;
   const trimmed = query.trim();
 
+  // 1. Direct audio file URL (.mp3, .ogg, .wav, .m4a, .flac)
   if (/^https?:\/\/.+\.(mp3|ogg|wav|m4a|flac)(\?.*)?$/i.test(trimmed)) {
     const track = {
       title: trimmed.split('/').pop().split('?')[0],
       url: trimmed,
+      searchQuery: trimmed,
       requestedBy,
       isDirectAudio: true
     };
@@ -169,10 +189,12 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
     return track;
   }
 
+  // 2. Direct URL (YouTube / SoundCloud / etc.)
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
     const track = {
       title: trimmed,
       url: trimmed,
+      searchQuery: trimmed,
       requestedBy,
       isDirectAudio: false
     };
@@ -181,14 +203,18 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
     return track;
   }
 
-  const video = await YouTube.searchOne(trimmed);
-  if (!video || !video.url) {
-    throw new Error('No song found for that search.');
+  // 3. Search YouTube for title/URL, with fallback query string ready
+  let video = null;
+  try {
+    video = await YouTube.searchOne(trimmed);
+  } catch {
+    video = null;
   }
 
   const track = {
-    title: video.title || trimmed,
-    url: video.url,
+    title: video?.title || trimmed,
+    url: video?.url || null,
+    searchQuery: trimmed,
     requestedBy,
     isDirectAudio: false
   };
