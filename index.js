@@ -63,6 +63,7 @@ Rules for how you talk:
   - Never say "As an AI", "I'm an AI", or lecture anyone.
 `.trim();
 
+// Stores the last 8 messages per channel so the AI remembers the conversation
 const channelMemory = new Map();
 
 function addToMemory(channelId, role, content) {
@@ -72,6 +73,7 @@ function addToMemory(channelId, role, content) {
   channelMemory.set(channelId, history);
 }
 
+// Check if user is Bot Owner or Server Admin
 function isOwnerOrAdmin(interaction) {
   if (interaction.user.id === OWNER_ID) return true;
   return interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ?? false;
@@ -118,6 +120,7 @@ const commands = [
     .setDescription('Check if the bot is online and view response speed')
 ].map(cmd => cmd.toJSON());
 
+// Run Llama Prompt Guard 2 (86m / 22m) to block prompt injection attacks
 async function checkPromptGuard(apiKey, prompt) {
   const endpoint = 'https://api.groq.com/openai/v1/chat/completions';
 
@@ -145,13 +148,14 @@ async function checkPromptGuard(apiKey, prompt) {
         return { blocked: false };
       }
     } catch {
-      // Fail open if guard model is rate-limited
+      // Fail open if guard model is rate-limited or unavailable
     }
   }
 
   return { blocked: false };
 }
 
+// Fetch active chat models directly from Groq
 async function getAvailableGroqModels(apiKey) {
   const res = await fetch('https://api.groq.com/openai/v1/models', {
     headers: { Authorization: `Bearer ${apiKey}` }
@@ -175,6 +179,7 @@ async function getAvailableGroqModels(apiKey) {
   ])].filter(Boolean);
 }
 
+// Groq AI Chat Helper with Prompt Guard + Human Personality + Auto-Failover
 async function askAI(channelId, username, prompt, previousBotMessage = null) {
   const apiKey = (process.env.AI_API_KEY || '').trim();
   const endpoint = 'https://api.groq.com/openai/v1/chat/completions';
@@ -244,6 +249,7 @@ async function askAI(channelId, username, prompt, previousBotMessage = null) {
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`Logged in as ${readyClient.user.tag}!`);
 
+  // 1. Register Slash Commands
   try {
     const rest = new REST().setToken(process.env.BOT_TOKEN);
     await rest.put(
@@ -255,10 +261,12 @@ client.once(Events.ClientReady, async (readyClient) => {
     console.error('Failed to register slash commands:', err);
   }
 
+  // 2. Update Bot About Me
   await readyClient.application.edit({
     description: 'run by reach https://guns.lol/reachdawg'
   });
 
+  // 3. Set Bot Presence
   readyClient.user.setPresence({
     status: 'online',
     activities: [
@@ -280,6 +288,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     ]
   });
 
+  // 4. Join & Stay in Voice Channel
   await startVoiceStay(readyClient);
 });
 
@@ -327,7 +336,7 @@ client.on(Events.MessageCreate, async (message) => {
   }
 });
 
-// Handle Slash Commands
+// Handle Slash Commands (/play, /skip, /stop, /queue, /kick, /links, /ping)
 client.on(Events.InteractionCreate, async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
 
@@ -335,8 +344,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
     const query = interaction.options.getString('song');
     await interaction.deferReply();
     try {
-      const track = await enqueueSong(query, interaction.user.username);
-      await interaction.editReply(`Queued **${track.title}** in voice.`);
+      const track = await enqueueSong(query, interaction.user.username, interaction.channel);
+      await interaction.editReply(`Queued **${track.title}**.`);
     } catch (err) {
       await interaction.editReply(`Could not play that track: \`${err.message}\``);
     }
@@ -386,7 +395,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       new ButtonBuilder()
         .setLabel('GitHub')
         .setStyle(ButtonStyle.Link)
-        .setURL('error')
+        .setURL('https://github.com/reachdawgzz/discord-rich-presence')
     );
 
     await interaction.reply({ embeds: [embed], components: [row] });
