@@ -17,7 +17,6 @@ const {
   enqueueSong,
   skipSong,
   stopMusic,
-  shuffleQueue,
   getQueueStatus,
   setLoopMode,
   setAutoPlay
@@ -88,12 +87,9 @@ function isOwnerOrAdmin(interaction) {
 const commands = [
   new SlashCommandBuilder()
     .setName('play')
-    .setDescription('Play a song, SoundCloud playlist/set link, or MP3 link')
+    .setDescription('Play a song by name, SoundCloud URL, or MP3 link')
     .addStringOption(option =>
-      option.setName('song').setDescription('Song name, SoundCloud set/track URL, or MP3 link').setRequired(true)
-    )
-    .addBooleanOption(option =>
-      option.setName('shuffle').setDescription('Shuffle tracks when loading a SoundCloud playlist').setRequired(false)
+      option.setName('song').setDescription('Song name or link').setRequired(true)
     ),
 
   new SlashCommandBuilder()
@@ -102,11 +98,7 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName('stop')
-    .setDescription('Stop music/playlist and clear the queue'),
-
-  new SlashCommandBuilder()
-    .setName('shuffle')
-    .setDescription('Shuffle upcoming tracks in the queue'),
+    .setDescription('Stop music and clear the queue'),
 
   new SlashCommandBuilder()
     .setName('loop')
@@ -367,7 +359,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
   if (interaction.commandName === 'play') {
     const query = interaction.options.getString('song');
-    const shouldShuffle = interaction.options.getBoolean('shuffle') || false;
 
     try {
       await interaction.deferReply();
@@ -378,17 +369,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
 
     try {
-      const result = await enqueueSong(query, interaction.user.username, interaction.channel, {
-        shuffle: shouldShuffle
-      });
-
-      if (result.playlistName && result.tracks.length > 1) {
-        await interaction.editReply(
-          `Queued **${result.tracks.length}** tracks from **${result.playlistName}**${shouldShuffle ? ' (shuffled)' : ''}.`
-        );
-      } else {
-        await interaction.editReply(`Queued **${result.tracks[0].title}**.`);
-      }
+      const track = await enqueueSong(query, interaction.user.username, interaction.channel);
+      await interaction.editReply(`Queued **${track.title}**.`);
     } catch (err) {
       await interaction.editReply(`Could not play that track: \`${err.message}\``).catch(() => {});
     }
@@ -404,15 +386,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
   if (interaction.commandName === 'stop') {
     stopMusic();
-    await interaction.reply('Stopped music/playlist and cleared the queue (still staying in voice).').catch(() => {});
-  }
-
-  if (interaction.commandName === 'shuffle') {
-    const count = shuffleQueue();
-    if (!count) {
-      return interaction.reply({ content: 'Not enough songs in the upcoming queue to shuffle.', ephemeral: true }).catch(() => {});
-    }
-    await interaction.reply(`Shuffled **${count}** upcoming tracks.`).catch(() => {});
+    await interaction.reply('Stopped music and cleared the queue (still staying in voice).').catch(() => {});
   }
 
   if (interaction.commandName === 'loop') {
