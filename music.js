@@ -2,15 +2,14 @@ const {
   createAudioPlayer,
   createAudioResource,
   AudioPlayerStatus,
-  NoSubscriberBehavior
+  NoSubscriberBehavior,
+  StreamType
 } = require('@discordjs/voice');
-const play = require('play-dl');
+const { spawn } = require('child_process');
+const YouTube = require('youtube-sr').default;
+const youtubedl = require('yt-dlp-exec');
 const ffmpegPath = require('ffmpeg-static');
 const { attachAudioPlayer, getVoiceConnection } = require('./voiceStay');
-
-if (ffmpegPath) {
-  process.env.FFMPEG_PATH = ffmpegPath;
-}
 
 const player = createAudioPlayer({
   behaviors: {
@@ -22,16 +21,37 @@ attachAudioPlayer(player);
 
 const queue = [];
 let currentTrack = null;
+let activeChannel = null;
 
-async function ensureSoundCloudToken() {
-  try {
-    const clientID = await play.getFreeClientID();
-    if (clientID) {
-      await play.setToken({ soundcloud: { client_id: clientID } });
-    }
-  } catch (err) {
-    console.warn('[SoundCloud Token Warning]:', err.message);
-  }
+function createFfmpegStream(inputUrl) {
+  const ffmpeg = spawn(ffmpegPath, [
+    '-reconnect', '1',
+    '-reconnect_streamed', '1',
+    '-reconnect_delay_max', '5',
+    '-i', inputUrl,
+    '-analyzeduration', '0',
+    '-loglevel', '0',
+    '-f', 's16le',
+    '-ar', '48000',
+    '-ac', '2',
+    'pipe:1'
+  ]);
+
+  ffmpeg.stderr.on('data', () => {});
+  return ffmpeg.stdout;
+}
+
+async function resolveAudioUrl(trackUrl) {
+  const output = await youtubedl(trackUrl, {
+    getUrl: true,
+    format: 'bestaudio/best',
+    noPlaylist: true,
+    quiet: true,
+    noWarnings: true
+  });
+  const directUrl = String(output).trim().split('\n')[0];
+  if (!directUrl) throw new Error('yt-dlp returned an empty stream URL.');
+  return directUrl;
 }
 
 async function playNext() {
@@ -42,44 +62,41 @@ async function playNext() {
   }
 
   currentTrack = queue.shift();
-  console.log(`[Music] Attempting to play: ${currentTrack.title} (${currentTrack.url})`);
 
   try {
     const connection = getVoiceConnection();
     if (!connection) {
-      console.error('[Music] No active voice connection found!');
-      return;
+      throw new Error('Bot is not connected to the voice channel yet.');
     }
 
-    let resource;
+    const streamUrl = currentTrack.isDirectAudio
+      ? currentTrack.url
+      : await resolveAudioUrl(currentTrack.url);
 
-    if (currentTrack.isDirectAudio) {
-      resource = createAudioResource(currentTrack.url, { inlineVolume: true });
-    } else {
-      await ensureSoundCloudToken();
-      const streamInfo = await play.stream(currentTrack.url);
-      resource = createAudioResource(streamInfo.stream, {
-        inputType: streamInfo.type,
-        inlineVolume: true
-      });
-    }
+    const pcmStream = createFfmpegStream(streamUrl);
+    const resource = createAudioResource(pcmStream, {
+      inputType: StreamType.Raw,
+      inlineVolume: true
+    });
 
-    resource.volume?.setVolume(0.8);
+    resource.volume?.setVolume(0.85);
     attachAudioPlayer(player);
     player.play(resource);
-    console.log(`[Music] Now streaming: ${currentTrack.title}`);
+
+    if (activeChannel) {
+      activeChannel.send(`Now playing: **${currentTrack.title}**`).catch(() => {});
+    }
   } catch (err) {
-    console.error(`[Music Stream Error] Failed on "${currentTrack.title}":`, err);
+    console.error('[Music Stream Error]:', err);
+    if (activeChannel) {
+      activeChannel.send(`Failed to play **${currentTrack.title}**: \`${err.message.slice(0, 180)}\``).catch(() => {});
+    }
+    currentTrack = null;
     await playNext();
   }
 }
 
-player.on(AudioPlayerStatus.Playing, () => {
-  console.log('[AudioPlayer] Status changed to PLAYING');
-});
-
 player.on(AudioPlayerStatus.Idle, () => {
-  console.log('[AudioPlayer] Track finished, moving to next');
   playNext();
 });
 
@@ -88,7 +105,8 @@ player.on('error', (err) => {
   playNext();
 });
 
-async function enqueueSong(query, requestedBy) {
+async function enqueueSong(query, requestedBy, textChannel = null) {
+  if (textChannel) activeChannel = textChannel;
   const trimmed = query.trim();
 
   // 1. Direct MP3 / OGG / WAV / Discord attachment URL
@@ -106,46 +124,9 @@ async function enqueueSong(query, requestedBy) {
 
   // 2. Direct YouTube or SoundCloud URL
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    const validated = await play.validate(trimmed);
-    if (validated === 'yt_video') {
-      const info = await play.video_info(trimmed);
-      const track = {
-        title: info.video_details.title,
-        url: info.video_details.url,
-        requestedBy,
-        isDirectAudio: false
-      };
-      queue.push(track);
-      if (!currentTrack) await playNext();
-      return track;
-    }
-    if (validated === 'so_track') {
-      await ensureSoundCloudToken();
-      const info = await play.soundcloud(trimmed);
-      const track = {
-        title: info.name,
-        url: info.url,
-        requestedBy,
-        isDirectAudio: false
-      };
-      queue.push(track);
-      if (!currentTrack) await playNext();
-      return track;
-    }
-  }
-
-  // 3. Search SoundCloud first (much more reliable on Railway than YouTube)
-  await ensureSoundCloudToken();
-
-  const scResults = await play.search(trimmed, {
-    source: { soundcloud: 'tracks' },
-    limit: 1
-  }).catch(() => []);
-
-  if (scResults.length > 0) {
     const track = {
-      title: scResults[0].name,
-      url: scResults[0].url,
+      title: trimmed,
+      url: trimmed,
       requestedBy,
       isDirectAudio: false
     };
@@ -154,24 +135,22 @@ async function enqueueSong(query, requestedBy) {
     return track;
   }
 
-  const ytResults = await play.search(trimmed, {
-    source: { youtube: 'video' },
-    limit: 1
-  }).catch(() => []);
-
-  if (ytResults.length > 0) {
-    const track = {
-      title: ytResults[0].title,
-      url: ytResults[0].url,
-      requestedBy,
-      isDirectAudio: false
-    };
-    queue.push(track);
-    if (!currentTrack) await playNext();
-    return track;
+  // 3. Search YouTube by song name
+  const video = await YouTube.searchOne(trimmed);
+  if (!video || !video.url) {
+    throw new Error('No song found for that search.');
   }
 
-  throw new Error('Could not find a playable track for that search.');
+  const track = {
+    title: video.title || trimmed,
+    url: video.url,
+    requestedBy,
+    isDirectAudio: false
+  };
+
+  queue.push(track);
+  if (!currentTrack) await playNext();
+  return track;
 }
 
 function skipSong() {
