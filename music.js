@@ -6,7 +6,6 @@ const {
   StreamType
 } = require('@discordjs/voice');
 const { spawn } = require('child_process');
-const YouTube = require('youtube-sr').default;
 const youtubedl = require('yt-dlp-exec');
 const ffmpegPath = require('ffmpeg-static');
 const {
@@ -70,7 +69,6 @@ function createUrlFfmpegStream(inputUrl) {
     '-reconnect', '1',
     '-reconnect_streamed', '1',
     '-reconnect_delay_max', '5',
-    '-headers', 'Referer: https://www.youtube.com/\r\n',
     '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
     '-i', inputUrl,
     '-analyzeduration', '0',
@@ -101,53 +99,28 @@ function createUrlFfmpegStream(inputUrl) {
   return ffmpeg.stdout;
 }
 
-async function runYtDlpGetUrl(target, extraArgs = {}) {
+async function resolveSoundCloudUrl(target) {
   const output = await youtubedl(target, {
     getUrl: true,
     format: 'bestaudio/best',
     noPlaylist: true,
     quiet: true,
     noWarnings: true,
-    noCheckCertificates: true,
-    ...extraArgs
+    noCheckCertificates: true
   });
 
-  const directUrl = String(output)
+  const lines = String(output)
     .trim()
     .split('\n')
-    .map(line => line.trim())
-    .find(line => line.startsWith('http'));
+    .map((line) => line.trim())
+    .filter(Boolean);
 
+  const directUrl = lines.find((line) => line.startsWith('http'));
   if (!directUrl) {
-    throw new Error('No playable stream URL returned.');
+    throw new Error('SoundCloud returned no playable stream URL (track may be private, preview-only, or blocked).');
   }
 
   return directUrl;
-}
-
-async function resolveAudioStream(track) {
-  if (track.isToneTest) {
-    return createToneFfmpegStream(8);
-  }
-
-  if (track.isDirectAudio) {
-    return createUrlFfmpegStream(track.url);
-  }
-
-  if (track.url) {
-    try {
-      const ytUrl = await runYtDlpGetUrl(track.url, {
-        extractorArgs: 'youtube:player_client=android,web'
-      });
-      return createUrlFfmpegStream(ytUrl);
-    } catch (ytErr) {
-      console.warn('[YouTube blocked/failed, trying SoundCloud fallback]:', ytErr.message);
-    }
-  }
-
-  const searchQuery = track.searchQuery || track.title;
-  const scUrl = await runYtDlpGetUrl(`scsearch1:${searchQuery}`);
-  return createUrlFfmpegStream(scUrl);
 }
 
 async function playNext() {
@@ -169,10 +142,20 @@ async function playNext() {
 
     if (!isVoiceReady()) {
       console.log('[Music] Waiting for voice connection to become READY...');
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      await new Promise((resolve) => setTimeout(resolve, 1000));
     }
 
-    const pcmStream = await resolveAudioStream(currentTrack);
+    let pcmStream;
+    if (currentTrack.isToneTest) {
+      pcmStream = createToneFfmpegStream(8);
+    } else if (currentTrack.isDirectAudio) {
+      pcmStream = createUrlFfmpegStream(currentTrack.url);
+    } else {
+      const target = currentTrack.url || `scsearch1:${currentTrack.searchQuery}`;
+      const streamUrl = await resolveSoundCloudUrl(target);
+      pcmStream = createUrlFfmpegStream(streamUrl);
+    }
+
     const resource = createAudioResource(pcmStream, {
       inputType: StreamType.Raw,
       inlineVolume: true
@@ -247,7 +230,7 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
     return track;
   }
 
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+  if (/^https?:\/\/(on\.)?soundcloud\.com\//i.test(trimmed)) {
     const track = {
       title: trimmed,
       url: trimmed,
@@ -261,16 +244,9 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
     return track;
   }
 
-  let video = null;
-  try {
-    video = await YouTube.searchOne(trimmed);
-  } catch {
-    video = null;
-  }
-
   const track = {
-    title: video?.title || trimmed,
-    url: video?.url || null,
+    title: `SoundCloud: ${trimmed}`,
+    url: null,
     searchQuery: trimmed,
     requestedBy,
     isDirectAudio: false,
