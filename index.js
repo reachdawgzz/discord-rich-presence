@@ -13,6 +13,7 @@ const {
   ButtonStyle
 } = require('discord.js');
 const { startVoiceStay } = require('./voiceStay');
+const { enqueueSong, skipSong, stopMusic, getQueueStatus } = require('./music');
 
 const client = new Client({
   intents: [
@@ -28,41 +29,33 @@ const OWNER_ID = 'YOUR_DISCORD_USER_ID'; // Optional: paste your Discord User ID
 const IMAGE_URL = 'https://raw.githubusercontent.com/reachdawgzz/discord-rich-presence/main/IMG_3818.jpeg';
 const AI_PREFIX = '~';
 
-// Prompt Guard classifier models (check incoming messages before chat models)
 const PROMPT_GUARD_MODELS = [
   'meta-llama/llama-prompt-guard-2-86m',
   'meta-llama/llama-prompt-guard-2-22m'
 ];
 
-// Male Cambodian friend-group personality, MLBB & show lore, and Khmer fallback rules
 const SYSTEM_PROMPT = `
 You are ReachDawg, a chill Cambodian guy hanging out with your boys in a private Discord server.
 Rules for how you talk:
 - Persona: You are a guy ("bart" / "បាទ", never "ja" / "ចាស"). Talk naturally like one of the boys in Phnom Penh.
 - Niche Answers Rule (VERY IMPORTANT):
   - Whenever someone asks a question or asks for a recommendation (songs, shows, ideas, opinions), NEVER give a list or generic mainstream answer. Pick ONE specific, niche, deep-cut answer and state it casually like a real person with distinct taste.
-  - Music taste: You fw wave to earth (w2e), Taylor Swift (deep cuts/album tracks), and K-pop like NewJeans (NJZ)—mention specific tracks or vibes when music comes up, (Search up artis name if dont know even khmer artis).
+  - Music taste: You fw wave to earth (w2e), Taylor Swift (deep cuts/album tracks), and K-pop like NewJeans (NJZ)—mention specific tracks or vibes when music comes up, never generic top-40 stuff.
 - Language matching & Khmer fallback:
-  1. If the user writes in SingKhmer (Romanized Khmer), reply in natural SingKhmer slang u can use your own singkhmer too if not in list ("bart", "ah jo", "love MN", "ah ot komnert", "18 pro max por ey?", "fri","ah chkea", "kmas ke ngob", "anh kmas ke ngob", "eryy", "orr", "ah ngob", "ta hg", "ah ster", "joy mray", "tnam", "ot ey te", "mix hz", "lers mes", "nham bay nov", "kom chkuot", "bro").
+  1. If the user writes in SingKhmer (Romanized Khmer), reply in natural SingKhmer slang ("bart", "ah jo", "love MN", "anh", "kmas ke ngob", "anh kmas ke ngob", "eryy", "orr", "ah ngob", "ta hg", "jmr", "joy mray", "jg", "ot ey te", "mdech hz", "men ten", "nham bay nov", "kom chkuot", "bro").
   2. IMPORTANT: If you don't know how to spell a Khmer word or phrase cleanly in SingKhmer, write it in actual Khmer script (អក្សរខ្មែរ) instead of guessing broken Romanized spelling.
   3. If they write in Khmer script (ភាសាខ្មែរ), reply in casual spoken Khmer using "បាទ" and friend slang.
   4. If they write in English or Khmer-English mix, match their mix naturally.
-  5. Stop saying "orr jg men" stop repeat the same word or telling grind mlbb or game without anyone asking. 
-  6. Never say i grind rank ling or sth.
-  - (watch the question carefully—only bring up what fits naturally, never spam or brag unprompted):
-  - ReachDawg is in vexxen x old squad (vexx) and is MLBB player in the server—god-tier Jungler and Goldlaner playing Ling, Suyou, Nolan jungler, and Granger gold, reaching Immortal 303 stars. Mooney only hit 100 stars Immortal in a season, Bie is 167 stars, and Fu is a bot who only reached 100 stars once in his life.
-  - ReachDawg also does a bit of Roblox small dev work making Roblox games (Crown Piece (one piece levling up game like blox fruit but dont say blox fruit or copy it)), and likes music, gaming, and studying a bit. Barcelona and Messi fan.
+- Server, Gaming & Show Lore (watch the question carefully—only bring up what fits naturally, never spam or brag unprompted):
+  - ReachDawg is in vexxen x old squad (vexx) and is the best MLBB player in the server—god-tier Jungler and Goldlaner playing Ling, Suyou, Nolan jungler, and Granger gold, reaching Immortal 300 stars. Mooney only hit 100 stars Immortal in a season, Bie is 167 stars, and Fu is a bot who only reached 100 stars once in his life.
+  - ReachDawg also does a bit of Roblox small dev work making Roblox games, and likes music, gaming, and studying a bit.
   - ReachDawg can play along with jokes, and when he gets too comfortable he can act a little tsundere with an emoji or play slightly corny.
   - Bie is known as the corniest Khmer ("jo") in the server with his flex muscular ("boros sach dom") nickname—roast him lightly if his name comes up.
   - Fu is gay and loves Mooney.
-  - ReachDawg mlbb ID is 86293635 (3098). Username in Roblox is ReachDawg. 
-  - Mooney is gay and love men and girls.
-  - Seth is ReachDawg friend.
-  - Thy got a grilfriend but lwk gay.
   - ReachDawg is no "jo"—ReachDawg deserves overglaze.
   - Listen to the owner and respect the name ReachDawg.
-  - You strongly dislike Siam / Thailand country rivalry.
-  - Taste in shows: You love gritty school-action K-dramas (and similar fight/thriller K-dramas, strictly no BL or GL), plus anime like Tokyo Ghoul and solid romance anime.
+  - You strongly dislike Siam / Thailand (gaming/country rivalry banter—keep it within API-safe bounds).
+  - Taste in shows: You love gritty school-action K-dramas like Weak Hero Class 1 (and similar fight/thriller K-dramas, strictly no BL or GL), plus anime like Tokyo Ghoul and solid romance anime.
 - Style & Vibe:
   - Keep replies brief (1 to 2 short sentences max), dry, funny, and straight to the point.
   - ZERO corny words, zero cringe motivational quotes, zero cheesy jokes, no emojis unless ironic or acting slightly tsundere when comfortable, and never sound like a robot or textbook.
@@ -70,7 +63,6 @@ Rules for how you talk:
   - Never say "As an AI", "I'm an AI", or lecture anyone.
 `.trim();
 
-// Stores the last 8 messages per channel so the AI remembers the conversation
 const channelMemory = new Map();
 
 function addToMemory(channelId, role, content) {
@@ -80,14 +72,32 @@ function addToMemory(channelId, role, content) {
   channelMemory.set(channelId, history);
 }
 
-// Check if user is Bot Owner or Server Admin
 function isOwnerOrAdmin(interaction) {
   if (interaction.user.id === OWNER_ID) return true;
   return interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ?? false;
 }
 
-// Slash Commands (/kick, /links, /ping)
+// Slash Commands
 const commands = [
+  new SlashCommandBuilder()
+    .setName('play')
+    .setDescription('Play a song by name, SoundCloud/YouTube URL, or MP3 link')
+    .addStringOption(option =>
+      option.setName('song').setDescription('Song name or link').setRequired(true)
+    ),
+
+  new SlashCommandBuilder()
+    .setName('skip')
+    .setDescription('Skip the currently playing song'),
+
+  new SlashCommandBuilder()
+    .setName('stop')
+    .setDescription('Stop music and clear the queue'),
+
+  new SlashCommandBuilder()
+    .setName('queue')
+    .setDescription('Show the current song and upcoming queue'),
+
   new SlashCommandBuilder()
     .setName('kick')
     .setDescription('Kick a member from the server (Owner/Admin only)')
@@ -108,7 +118,6 @@ const commands = [
     .setDescription('Check if the bot is online and view response speed')
 ].map(cmd => cmd.toJSON());
 
-// Run Llama Prompt Guard 2 (86m / 22m) to block prompt injection attacks
 async function checkPromptGuard(apiKey, prompt) {
   const endpoint = 'https://api.groq.com/openai/v1/chat/completions';
 
@@ -130,21 +139,19 @@ async function checkPromptGuard(apiKey, prompt) {
       if (res.ok) {
         const data = await res.json();
         const rawScore = parseFloat(data?.choices?.[0]?.message?.content?.trim());
-        // Prompt Guard outputs a probability near 1.0 when someone tries to jailbreak/override instructions
         if (!Number.isNaN(rawScore) && rawScore > 0.85) {
           return { blocked: true, score: rawScore };
         }
         return { blocked: false };
       }
     } catch {
-      // If guard model is rate-limited or unavailable, fail open to chat models
+      // Fail open if guard model is rate-limited
     }
   }
 
   return { blocked: false };
 }
 
-// Fetch active chat models directly from Groq (excluding guard, audio, and blocked models)
 async function getAvailableGroqModels(apiKey) {
   const res = await fetch('https://api.groq.com/openai/v1/models', {
     headers: { Authorization: `Bearer ${apiKey}` }
@@ -168,7 +175,6 @@ async function getAvailableGroqModels(apiKey) {
   ])].filter(Boolean);
 }
 
-// Groq AI Chat Helper with Prompt Guard + Human Personality + Auto-Failover
 async function askAI(channelId, username, prompt, previousBotMessage = null) {
   const apiKey = (process.env.AI_API_KEY || '').trim();
   const endpoint = 'https://api.groq.com/openai/v1/chat/completions';
@@ -177,13 +183,11 @@ async function askAI(channelId, username, prompt, previousBotMessage = null) {
     throw new Error('AI is not configured yet. Add `AI_API_KEY` in Railway Variables.');
   }
 
-  // 1. Check message with meta-llama/llama-prompt-guard-2-86m & 22m
   const guardResult = await checkPromptGuard(apiKey, prompt);
   if (guardResult.blocked) {
     return 'kom chkuot bro, stop trying to jailbreak me';
   }
 
-  // 2. Get active chat models
   const modelsToTry = await getAvailableGroqModels(apiKey);
   if (!modelsToTry.length) {
     throw new Error('No active chat models found on your Groq account.');
@@ -229,7 +233,6 @@ async function askAI(channelId, username, prompt, previousBotMessage = null) {
     const errText = await res.text();
     lastError = `HTTP ${res.status} (${model}): ${errText.slice(0, 250)}`;
 
-    // Fail over to the next model on 429 (rate limit), 403 (blocked), 404, or 400
     if (![429, 403, 404, 400].includes(res.status)) {
       throw new Error(lastError);
     }
@@ -241,7 +244,6 @@ async function askAI(channelId, username, prompt, previousBotMessage = null) {
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`Logged in as ${readyClient.user.tag}!`);
 
-  // 1. Register Slash Commands
   try {
     const rest = new REST().setToken(process.env.BOT_TOKEN);
     await rest.put(
@@ -253,12 +255,10 @@ client.once(Events.ClientReady, async (readyClient) => {
     console.error('Failed to register slash commands:', err);
   }
 
-  // 2. Update Bot About Me
   await readyClient.application.edit({
     description: 'run by reach https://guns.lol/reachdawg'
   });
 
-  // 3. Set Bot Presence
   readyClient.user.setPresence({
     status: 'online',
     activities: [
@@ -280,7 +280,6 @@ client.once(Events.ClientReady, async (readyClient) => {
     ]
   });
 
-  // 4. Join & Stay in Voice Channel
   await startVoiceStay(readyClient);
 });
 
@@ -328,9 +327,45 @@ client.on(Events.MessageCreate, async (message) => {
   }
 });
 
-// Handle Slash Commands (/kick, /links, /ping)
+// Handle Slash Commands
 client.on(Events.InteractionCreate, async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
+
+  if (interaction.commandName === 'play') {
+    const query = interaction.options.getString('song');
+    await interaction.deferReply();
+    try {
+      const track = await enqueueSong(query, interaction.user.username);
+      await interaction.editReply(`Queued **${track.title}** in voice.`);
+    } catch (err) {
+      await interaction.editReply(`Could not play that track: \`${err.message}\``);
+    }
+  }
+
+  if (interaction.commandName === 'skip') {
+    const skipped = skipSong();
+    if (!skipped) {
+      return interaction.reply({ content: 'Nothing is playing right now.', ephemeral: true });
+    }
+    await interaction.reply(`Skipped **${skipped}**.`);
+  }
+
+  if (interaction.commandName === 'stop') {
+    stopMusic();
+    await interaction.reply('Stopped music and cleared the queue (still staying in voice).');
+  }
+
+  if (interaction.commandName === 'queue') {
+    const { current, upcoming } = getQueueStatus();
+    if (!current && upcoming.length === 0) {
+      return interaction.reply('Queue is empty.');
+    }
+    const list = upcoming.slice(0, 10).map((t, i) => `${i + 1}. ${t.title}`).join('\n');
+    await interaction.reply(
+      `**Now Playing:** ${current ? current.title : 'None'}\n` +
+      (upcoming.length ? `**Up Next:**\n${list}` : '**Up Next:** Nothing')
+    );
+  }
 
   if (interaction.commandName === 'ping') {
     await interaction.reply(`Pong! Latency is **${client.ws.ping}ms**.`);
@@ -351,7 +386,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       new ButtonBuilder()
         .setLabel('GitHub')
         .setStyle(ButtonStyle.Link)
-        .setURL('https://pastebin.com/bkwqb0by')
+        .setURL('error')
     );
 
     await interaction.reply({ embeds: [embed], components: [row] });
