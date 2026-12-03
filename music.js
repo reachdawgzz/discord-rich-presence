@@ -66,7 +66,7 @@ async function resolveAudioUrl(trackUrl) {
     .find(line => line.startsWith('http'));
 
   if (!directUrl) {
-    throw new Error('yt-dlp returned no playable stream URL (likely blocked by host IP).');
+    throw new Error('yt-dlp returned no playable stream URL.');
   }
 
   return directUrl;
@@ -136,7 +136,6 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
   if (textChannel) activeChannel = textChannel;
   const trimmed = query.trim();
 
-  // 1. Direct MP3 / OGG / WAV / M4A / FLAC URL
   if (/^https?:\/\/.+\.(mp3|ogg|wav|m4a|flac)(\?.*)?$/i.test(trimmed)) {
     const track = {
       title: trimmed.split('/').pop().split('?')[0],
@@ -149,7 +148,6 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
     return track;
   }
 
-  // 2. Direct URL (YouTube / SoundCloud / etc.)
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
     const track = {
       title: trimmed,
@@ -162,7 +160,6 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
     return track;
   }
 
-  // 3. Search YouTube by song name
   const video = await YouTube.searchOne(trimmed);
   if (!video || !video.url) {
     throw new Error('No song found for that search.');
