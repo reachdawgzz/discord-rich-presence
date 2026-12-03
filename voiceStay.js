@@ -5,7 +5,7 @@ const {
 } = require('@discordjs/voice');
 
 const GUILD_ID = '907163834597376080';
-const VOICE_CHANNEL_ID = '1277271631101821071';
+const VOICE_CHANNEL_ID = '1409163859939557429';
 
 let activeConnection = null;
 let activePlayer = null;
