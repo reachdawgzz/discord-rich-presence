@@ -6,13 +6,21 @@ const {
   StreamType
 } = require('@discordjs/voice');
 const { spawn } = require('child_process');
-const youtubedl = require('yt-dlp-exec');
+const path = require('path');
 const ffmpegPath = require('ffmpeg-static');
 const {
   attachAudioPlayer,
   getVoiceConnection,
   isVoiceReady
 } = require('./voiceStay');
+
+const ytdlpBinary = path.join(
+  process.cwd(),
+  'node_modules',
+  'yt-dlp-exec',
+  'bin',
+  process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp'
+);
 
 const player = createAudioPlayer({
   behaviors: {
@@ -26,54 +34,23 @@ const queue = [];
 let currentTrack = null;
 let activeChannel = null;
 let activeFfmpeg = null;
+let activeYtdlp = null;
 let playingSince = 0;
 
-let loopMode = 'off';
-let autoPlay = false;
-
-function killActiveFfmpeg() {
+function killActiveProcesses() {
+  if (activeYtdlp && !activeYtdlp.killed) {
+    activeYtdlp.kill('SIGKILL');
+    activeYtdlp = null;
+  }
   if (activeFfmpeg && !activeFfmpeg.killed) {
     activeFfmpeg.kill('SIGKILL');
     activeFfmpeg = null;
   }
 }
 
-function createToneFfmpegStream(seconds = 8) {
-  killActiveFfmpeg();
-
+function spawnPcmFfmpeg(inputArgs) {
   const ffmpeg = spawn(ffmpegPath, [
-    '-f', 'lavfi',
-    '-i', `sine=frequency=440:duration=${seconds}`,
-    '-loglevel', 'warning',
-    '-f', 's16le',
-    '-ar', '48000',
-    '-ac', '2',
-    'pipe:1'
-  ]);
-
-  activeFfmpeg = ffmpeg;
-
-  ffmpeg.stderr.on('data', (chunk) => {
-    const msg = chunk.toString().trim();
-    if (msg) console.error('[ffmpeg tone stderr]:', msg);
-  });
-
-  ffmpeg.on('error', (err) => {
-    console.error('[ffmpeg tone spawn error]:', err);
-  });
-
-  return ffmpeg.stdout;
-}
-
-function createUrlFfmpegStream(inputUrl) {
-  killActiveFfmpeg();
-
-  const ffmpeg = spawn(ffmpegPath, [
-    '-reconnect', '1',
-    '-reconnect_streamed', '1',
-    '-reconnect_delay_max', '5',
-    '-user_agent', 'Mozilla/5.0',
-    '-i', inputUrl,
+    ...inputArgs,
     '-analyzeduration', '0',
     '-loglevel', 'warning',
     '-f', 's16le',
@@ -102,34 +79,99 @@ function createUrlFfmpegStream(inputUrl) {
   return ffmpeg.stdout;
 }
 
-async function resolveSoundCloudUrl(target) {
-  const output = await youtubedl(target, {
-    getUrl: true,
-    format: 'bestaudio/best',
-    noPlaylist: true,
-    quiet: true,
-    noWarnings: true,
-    noCheckCertificates: true
+function createToneFfmpegStream(seconds = 8) {
+  killActiveProcesses();
+  return spawnPcmFfmpeg([
+    '-f', 'lavfi',
+    '-i', `sine=frequency=440:duration=${seconds}`
+  ]);
+}
+
+function createDirectUrlFfmpegStream(inputUrl) {
+  killActiveProcesses();
+  return spawnPcmFfmpeg([
+    '-reconnect', '1',
+    '-reconnect_streamed', '1',
+    '-reconnect_delay_max', '5',
+    '-user_agent', 'Mozilla/5.0',
+    '-i', inputUrl
+  ]);
+}
+
+function createYtdlpPipeStream(target) {
+  killActiveProcesses();
+
+  const ytdlp = spawn(ytdlpBinary, [
+    target,
+    '-f', 'bestaudio/best',
+    '--no-playlist',
+    '--no-check-certificates',
+    '-o', '-',
+    '--quiet',
+    '--no-warnings'
+  ]);
+
+  activeYtdlp = ytdlp;
+
+  ytdlp.stderr.on('data', (chunk) => {
+    const msg = chunk.toString().trim();
+    if (msg) console.error('[yt-dlp stderr]:', msg);
   });
 
-  const lines = String(output)
-    .trim()
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
+  ytdlp.on('error', (err) => {
+    console.error('[yt-dlp spawn error]:', err);
+  });
 
-  const directUrl = lines.find((line) => line.startsWith('http'));
-  if (!directUrl) {
-    throw new Error('No playable SoundCloud stream URL returned.');
-  }
+  ytdlp.on('close', (code, signal) => {
+    if (code && code !== 0 && signal !== 'SIGKILL') {
+      console.error(`[yt-dlp exited]: code=${code} signal=${signal}`);
+    }
+  });
 
-  return directUrl;
+  const ffmpeg = spawn(ffmpegPath, [
+    '-i', 'pipe:0',
+    '-analyzeduration', '0',
+    '-loglevel', 'warning',
+    '-f', 's16le',
+    '-ar', '48000',
+    '-ac', '2',
+    'pipe:1'
+  ]);
+
+  activeFfmpeg = ffmpeg;
+
+  ytdlp.stdout.on('error', (err) => {
+    console.error('[yt-dlp stdout error]:', err);
+  });
+
+  ytdlp.stdout.pipe(ffmpeg.stdin);
+
+  ffmpeg.stdin.on('error', () => {
+    // Ignore EPIPE when ffmpeg closes early
+  });
+
+  ffmpeg.stderr.on('data', (chunk) => {
+    const msg = chunk.toString().trim();
+    if (msg) console.error('[ffmpeg stderr]:', msg);
+  });
+
+  ffmpeg.on('error', (err) => {
+    console.error('[ffmpeg spawn error]:', err);
+  });
+
+  ffmpeg.on('close', (code, signal) => {
+    if (code && code !== 0 && signal !== 'SIGKILL') {
+      console.error(`[ffmpeg exited]: code=${code} signal=${signal}`);
+    }
+  });
+
+  return ffmpeg.stdout;
 }
 
 async function playNext() {
   if (queue.length === 0) {
     currentTrack = null;
-    killActiveFfmpeg();
+    killActiveProcesses();
     player.stop();
     return;
   }
@@ -152,11 +194,10 @@ async function playNext() {
     if (currentTrack.isToneTest) {
       pcmStream = createToneFfmpegStream(8);
     } else if (currentTrack.isDirectAudio) {
-      pcmStream = createUrlFfmpegStream(currentTrack.url);
+      pcmStream = createDirectUrlFfmpegStream(currentTrack.url);
     } else {
       const target = currentTrack.url || `scsearch1:${currentTrack.searchQuery}`;
-      const streamUrl = await resolveSoundCloudUrl(target);
-      pcmStream = createUrlFfmpegStream(streamUrl);
+      pcmStream = createYtdlpPipeStream(target);
     }
 
     const resource = createAudioResource(pcmStream, {
@@ -174,7 +215,7 @@ async function playNext() {
   } catch (err) {
     console.error('[Music Stream Error]:', err);
     if (activeChannel) {
-      activeChannel.send(`Failed to play **${currentTrack.title}**: \`${err.message.slice(0, 180)}\``).catch(() => {});
+      activeChannel.send(`Failed to play **${currentTrack.title}**: \`${err.message.slice(0, 200)}\``).catch(() => {});
     }
     currentTrack = null;
     await playNext();
@@ -190,21 +231,6 @@ player.on(AudioPlayerStatus.Idle, () => {
   const durationMs = playingSince ? Date.now() - playingSince : 0;
   playingSince = 0;
   console.log(`[AudioPlayer] State: IDLE (played for ${durationMs}ms)`);
-
-  if (currentTrack && !currentTrack.isToneTest && durationMs < 1000) {
-    console.warn(`[Music] Track "${currentTrack.title}" ended too fast (${durationMs}ms) — stream likely blocked or empty.`);
-    if (activeChannel) {
-      activeChannel.send(`Stream ended immediately for **${currentTrack.title}** (${durationMs}ms). Try a direct .mp3 link or \`testtone\`.`).catch(() => {});
-    }
-  } else if (currentTrack && !currentTrack.isToneTest && durationMs >= 1000) {
-    if (loopMode === 'track') {
-      queue.unshift({ ...currentTrack });
-    } else if (loopMode === 'queue') {
-      queue.push({ ...currentTrack });
-    }
-  }
-
-  currentTrack = null;
   playNext();
 });
 
@@ -213,7 +239,6 @@ player.on('error', (err) => {
   if (activeChannel && currentTrack) {
     activeChannel.send(`Playback error on **${currentTrack.title}**: \`${err.message.slice(0, 180)}\``).catch(() => {});
   }
-  currentTrack = null;
   playNext();
 });
 
@@ -277,25 +302,10 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
   return track;
 }
 
-function setLoopMode(mode) {
-  const normalized = String(mode || '').toLowerCase();
-  if (!['off', 'track', 'queue'].includes(normalized)) {
-    throw new Error('Loop mode must be "off", "track", or "queue".');
-  }
-  loopMode = normalized;
-  return loopMode;
-}
-
-function setAutoPlay(enabled) {
-  autoPlay = Boolean(enabled);
-  return autoPlay;
-}
-
 function skipSong() {
   if (!currentTrack) return null;
   const skipped = currentTrack.title;
-  killActiveFfmpeg();
-  currentTrack = null;
+  killActiveProcesses();
   player.stop(true);
   return skipped;
 }
@@ -303,24 +313,15 @@ function skipSong() {
 function stopMusic() {
   queue.length = 0;
   currentTrack = null;
-  killActiveFfmpeg();
+  killActiveProcesses();
   player.stop(true);
 }
 
 function getQueueStatus() {
   return {
     current: currentTrack,
-    upcoming: [...queue],
-    loopMode,
-    autoPlay
+    upcoming: [...queue]
   };
 }
 
-module.exports = {
-  enqueueSong,
-  skipSong,
-  stopMusic,
-  getQueueStatus,
-  setLoopMode,
-  setAutoPlay
-};
+module.exports = { enqueueSong, skipSong, stopMusic, getQueueStatus };
