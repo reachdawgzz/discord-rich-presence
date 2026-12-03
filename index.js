@@ -25,7 +25,7 @@ const client = new Client({
 });
 
 const GUILD_ID = '907163834597376080';
-const OWNER_ID = 'YOUR_DISCORD_USER_ID'; // Optional: paste your Discord User ID
+const OWNER_ID = 'YOUR_DISCORD_USER_ID';
 const IMAGE_URL = 'https://raw.githubusercontent.com/reachdawgzz/discord-rich-presence/main/IMG_3818.jpeg';
 const AI_PREFIX = '~';
 
@@ -63,7 +63,6 @@ Rules for how you talk:
   - Never say "As an AI", "I'm an AI", or lecture anyone.
 `.trim();
 
-// Stores the last 8 messages per channel so the AI remembers the conversation
 const channelMemory = new Map();
 
 function addToMemory(channelId, role, content) {
@@ -73,13 +72,11 @@ function addToMemory(channelId, role, content) {
   channelMemory.set(channelId, history);
 }
 
-// Check if user is Bot Owner or Server Admin
 function isOwnerOrAdmin(interaction) {
   if (interaction.user.id === OWNER_ID) return true;
   return interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ?? false;
 }
 
-// Slash Commands
 const commands = [
   new SlashCommandBuilder()
     .setName('play')
@@ -120,7 +117,6 @@ const commands = [
     .setDescription('Check if the bot is online and view response speed')
 ].map(cmd => cmd.toJSON());
 
-// Run Llama Prompt Guard 2 (86m / 22m) to block prompt injection attacks
 async function checkPromptGuard(apiKey, prompt) {
   const endpoint = 'https://api.groq.com/openai/v1/chat/completions';
 
@@ -155,7 +151,6 @@ async function checkPromptGuard(apiKey, prompt) {
   return { blocked: false };
 }
 
-// Fetch active chat models directly from Groq
 async function getAvailableGroqModels(apiKey) {
   const res = await fetch('https://api.groq.com/openai/v1/models', {
     headers: { Authorization: `Bearer ${apiKey}` }
@@ -179,7 +174,6 @@ async function getAvailableGroqModels(apiKey) {
   ])].filter(Boolean);
 }
 
-// Groq AI Chat Helper with Prompt Guard + Human Personality + Auto-Failover
 async function askAI(channelId, username, prompt, previousBotMessage = null) {
   const apiKey = (process.env.AI_API_KEY || '').trim();
   const endpoint = 'https://api.groq.com/openai/v1/chat/completions';
@@ -249,7 +243,6 @@ async function askAI(channelId, username, prompt, previousBotMessage = null) {
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`Logged in as ${readyClient.user.tag}!`);
 
-  // 1. Register Slash Commands
   try {
     const rest = new REST().setToken(process.env.BOT_TOKEN);
     await rest.put(
@@ -261,12 +254,10 @@ client.once(Events.ClientReady, async (readyClient) => {
     console.error('Failed to register slash commands:', err);
   }
 
-  // 2. Update Bot About Me
   await readyClient.application.edit({
     description: 'run by reach https://guns.lol/reachdawg'
-  });
+  }).catch(() => {});
 
-  // 3. Set Bot Presence
   readyClient.user.setPresence({
     status: 'online',
     activities: [
@@ -288,11 +279,9 @@ client.once(Events.ClientReady, async (readyClient) => {
     ]
   });
 
-  // 4. Join & Stay in Voice Channel
   await startVoiceStay(readyClient);
 });
 
-// Handle ~ Prefix AND Direct Replies to the Bot
 client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot || !message.guild) return;
 
@@ -320,7 +309,7 @@ client.on(Events.MessageCreate, async (message) => {
 
   if (!prompt) return;
 
-  await message.channel.sendTyping();
+  await message.channel.sendTyping().catch(() => {});
   try {
     const displayName = message.member?.displayName || message.author.username;
     const answer = await askAI(message.channel.id, displayName, prompt, previousBotText);
@@ -336,48 +325,55 @@ client.on(Events.MessageCreate, async (message) => {
   }
 });
 
-// Handle Slash Commands (/play, /skip, /stop, /queue, /kick, /links, /ping)
 client.on(Events.InteractionCreate, async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
 
   if (interaction.commandName === 'play') {
     const query = interaction.options.getString('song');
-    await interaction.deferReply();
+
+    try {
+      await interaction.deferReply();
+    } catch (err) {
+      if (err?.code === 10062) return;
+      console.error('[deferReply error]:', err);
+      return;
+    }
+
     try {
       const track = await enqueueSong(query, interaction.user.username, interaction.channel);
       await interaction.editReply(`Queued **${track.title}**.`);
     } catch (err) {
-      await interaction.editReply(`Could not play that track: \`${err.message}\``);
+      await interaction.editReply(`Could not play that track: \`${err.message}\``).catch(() => {});
     }
   }
 
   if (interaction.commandName === 'skip') {
     const skipped = skipSong();
     if (!skipped) {
-      return interaction.reply({ content: 'Nothing is playing right now.', ephemeral: true });
+      return interaction.reply({ content: 'Nothing is playing right now.', ephemeral: true }).catch(() => {});
     }
-    await interaction.reply(`Skipped **${skipped}**.`);
+    await interaction.reply(`Skipped **${skipped}**.`).catch(() => {});
   }
 
   if (interaction.commandName === 'stop') {
     stopMusic();
-    await interaction.reply('Stopped music and cleared the queue (still staying in voice).');
+    await interaction.reply('Stopped music and cleared the queue (still staying in voice).').catch(() => {});
   }
 
   if (interaction.commandName === 'queue') {
     const { current, upcoming } = getQueueStatus();
     if (!current && upcoming.length === 0) {
-      return interaction.reply('Queue is empty.');
+      return interaction.reply('Queue is empty.').catch(() => {});
     }
     const list = upcoming.slice(0, 10).map((t, i) => `${i + 1}. ${t.title}`).join('\n');
     await interaction.reply(
       `**Now Playing:** ${current ? current.title : 'None'}\n` +
       (upcoming.length ? `**Up Next:**\n${list}` : '**Up Next:** Nothing')
-    );
+    ).catch(() => {});
   }
 
   if (interaction.commandName === 'ping') {
-    await interaction.reply(`Pong! Latency is **${client.ws.ping}ms**.`);
+    await interaction.reply(`Pong! Latency is **${client.ws.ping}ms**.`).catch(() => {});
   }
 
   if (interaction.commandName === 'links') {
@@ -398,12 +394,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
         .setURL('https://github.com/reachdawgzz/discord-rich-presence')
     );
 
-    await interaction.reply({ embeds: [embed], components: [row] });
+    await interaction.reply({ embeds: [embed], components: [row] }).catch(() => {});
   }
 
   if (interaction.commandName === 'kick') {
     if (!isOwnerOrAdmin(interaction)) {
-      return interaction.reply({ content: 'Only the bot owner or server admins can use this command.', ephemeral: true });
+      return interaction.reply({ content: 'Only the bot owner or server admins can use this command.', ephemeral: true }).catch(() => {});
     }
 
     const targetUser = interaction.options.getUser('user');
@@ -411,15 +407,30 @@ client.on(Events.InteractionCreate, async (interaction) => {
     const targetMember = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
 
     if (!targetMember) {
-      return interaction.reply({ content: 'Could not find that member in this server.', ephemeral: true });
+      return interaction.reply({ content: 'Could not find that member in this server.', ephemeral: true }).catch(() => {});
     }
     if (!targetMember.kickable) {
-      return interaction.reply({ content: 'I cannot kick this user (make sure my bot role is above theirs).', ephemeral: true });
+      return interaction.reply({ content: 'I cannot kick this user (make sure my bot role is above theirs).', ephemeral: true }).catch(() => {});
     }
 
     await targetMember.kick(reason);
-    await interaction.reply(`Kicked **${targetUser.tag}** | Reason: ${reason}`);
+    await interaction.reply(`Kicked **${targetUser.tag}** | Reason: ${reason}`).catch(() => {});
   }
+});
+
+client.on(Events.Error, (err) => {
+  if (err?.code === 10062) return;
+  console.error('[Discord Client Error]:', err);
+});
+
+process.on('unhandledRejection', (err) => {
+  if (err?.code === 10062) return;
+  console.error('[Unhandled Rejection]:', err);
+});
+
+process.on('uncaughtException', (err) => {
+  if (err?.code === 10062) return;
+  console.error('[Uncaught Exception]:', err);
 });
 
 client.login(process.env.BOT_TOKEN);
