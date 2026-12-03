@@ -22,20 +22,33 @@ attachAudioPlayer(player);
 const queue = [];
 let currentTrack = null;
 let activeChannel = null;
+let activeFfmpeg = null;
+
+function killActiveFfmpeg() {
+  if (activeFfmpeg && !activeFfmpeg.killed) {
+    activeFfmpeg.kill('SIGKILL');
+    activeFfmpeg = null;
+  }
+}
 
 function createFfmpegStream(inputUrl) {
+  killActiveFfmpeg();
+
   const ffmpeg = spawn(ffmpegPath, [
     '-reconnect', '1',
     '-reconnect_streamed', '1',
     '-reconnect_delay_max', '5',
+    '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
     '-i', inputUrl,
     '-analyzeduration', '0',
-    '-loglevel', 'error',
+    '-loglevel', 'warning',
     '-f', 's16le',
     '-ar', '48000',
     '-ac', '2',
     'pipe:1'
   ]);
+
+  activeFfmpeg = ffmpeg;
 
   ffmpeg.stderr.on('data', (chunk) => {
     const msg = chunk.toString().trim();
@@ -44,6 +57,12 @@ function createFfmpegStream(inputUrl) {
 
   ffmpeg.on('error', (err) => {
     console.error('[ffmpeg spawn error]:', err);
+  });
+
+  ffmpeg.on('close', (code, signal) => {
+    if (code && code !== 0 && signal !== 'SIGKILL') {
+      console.error(`[ffmpeg exited]: code=${code} signal=${signal}`);
+    }
   });
 
   return ffmpeg.stdout;
@@ -56,6 +75,7 @@ async function resolveAudioUrl(trackUrl) {
     noPlaylist: true,
     quiet: true,
     noWarnings: true,
+    noCheckCertificates: true,
     extractorArgs: 'youtube:player_client=android,web'
   });
 
@@ -66,7 +86,7 @@ async function resolveAudioUrl(trackUrl) {
     .find(line => line.startsWith('http'));
 
   if (!directUrl) {
-    throw new Error('yt-dlp returned no playable stream URL.');
+    throw new Error('yt-dlp returned no playable stream URL (blocked or unavailable on host).');
   }
 
   return directUrl;
@@ -75,6 +95,7 @@ async function resolveAudioUrl(trackUrl) {
 async function playNext() {
   if (queue.length === 0) {
     currentTrack = null;
+    killActiveFfmpeg();
     player.stop();
     return;
   }
@@ -180,6 +201,7 @@ async function enqueueSong(query, requestedBy, textChannel = null) {
 function skipSong() {
   if (!currentTrack) return null;
   const skipped = currentTrack.title;
+  killActiveFfmpeg();
   player.stop(true);
   return skipped;
 }
@@ -187,6 +209,7 @@ function skipSong() {
 function stopMusic() {
   queue.length = 0;
   currentTrack = null;
+  killActiveFfmpeg();
   player.stop(true);
 }
 
