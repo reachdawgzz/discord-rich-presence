@@ -82,19 +82,6 @@ function killActiveProcesses() {
   }
 }
 
-function shuffleArray(items) {
-  const arr = [...items];
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
-
-function isSoundCloudPlaylistUrl(input) {
-  return /^https?:\/\/(www\.|m\.|on\.)?soundcloud\.com\/[^/]+\/sets\/[^/?#]+/i.test(input.trim());
-}
-
 function isSoundCloudUrl(input) {
   return /^https?:\/\/(www\.|m\.|on\.)?soundcloud\.com\//i.test(input.trim());
 }
@@ -108,6 +95,7 @@ function runYtdlpJson(args) {
     const proc = spawn(ytdlpBinary, [
       ...args,
       '--dump-single-json',
+      '--no-playlist',
       '--no-warnings',
       '--no-check-certificates'
     ]);
@@ -147,65 +135,35 @@ function formatTrackTitle(info, fallback) {
   return title || fallback;
 }
 
-async function resolveSoundCloudInput(input, requestedBy, options = {}) {
+async function resolveSingleTrack(input, requestedBy, options = {}) {
   const trimmed = input.trim();
-
-  if (isSoundCloudPlaylistUrl(trimmed)) {
-    const data = await runYtdlpJson([trimmed, '--flat-playlist']);
-    const rawEntries = Array.isArray(data?.entries) ? data.entries : [];
-    const playlistName = (data?.title || 'SoundCloud Playlist').trim();
-
-    let tracks = rawEntries
-      .map((entry) => {
-        const entryUrl = entry?.webpage_url || entry?.url;
-        if (!entryUrl) return null;
-        const fullUrl = entryUrl.startsWith('http')
-          ? entryUrl
-          : `https://soundcloud.com/${entryUrl.replace(/^\/+/, '')}`;
-        return {
-          title: formatTrackTitle(entry, 'SoundCloud Track'),
-          url: fullUrl,
-          searchQuery: `${playlistName} ${entry?.title || ''}`.trim(),
-          requestedBy,
-          playlistName,
-          isDirectAudio: false,
-          isToneTest: false,
-          isAutoPlay: Boolean(options.isAutoPlay)
-        };
-      })
-      .filter(Boolean);
-
-    if (!tracks.length) {
-      throw new Error('Could not find any playable tracks in that SoundCloud playlist.');
-    }
-
-    if (options.shuffle) {
-      tracks = shuffleArray(tracks);
-    }
-
-    return { playlistName, tracks };
-  }
-
   const target = isSoundCloudUrl(trimmed) ? trimmed : `scsearch1:${trimmed}`;
-  const info = await runYtdlpJson([target, '--no-playlist']);
-  const firstEntry = Array.isArray(info?.entries) ? info.entries[0] : info;
-  const resolvedUrl = firstEntry?.webpage_url || firstEntry?.url || target;
 
-  return {
-    playlistName: null,
-    tracks: [
-      {
-        title: formatTrackTitle(firstEntry, trimmed),
-        url: resolvedUrl,
-        searchQuery: trimmed,
-        requestedBy,
-        playlistName: null,
-        isDirectAudio: false,
-        isToneTest: false,
-        isAutoPlay: Boolean(options.isAutoPlay)
-      }
-    ]
-  };
+  try {
+    const info = await runYtdlpJson([target]);
+    const entry = Array.isArray(info?.entries) ? info.entries[0] : info;
+    const resolvedUrl = entry?.webpage_url || entry?.url || target;
+
+    return {
+      title: formatTrackTitle(entry, trimmed),
+      url: resolvedUrl,
+      searchQuery: trimmed,
+      requestedBy,
+      isDirectAudio: false,
+      isToneTest: false,
+      isAutoPlay: Boolean(options.isAutoPlay)
+    };
+  } catch {
+    return {
+      title: trimmed,
+      url: isSoundCloudUrl(trimmed) ? trimmed : null,
+      searchQuery: trimmed,
+      requestedBy,
+      isDirectAudio: false,
+      isToneTest: false,
+      isAutoPlay: Boolean(options.isAutoPlay)
+    };
+  }
 }
 
 function spawnPcmFfmpeg(inputArgs) {
@@ -352,7 +310,6 @@ function buildAutoPlayTrack(seedTrack) {
     url: null,
     searchQuery: nextQuery,
     requestedBy: 'AutoPlay',
-    playlistName: null,
     isDirectAudio: false,
     isToneTest: false,
     isAutoPlay: true
@@ -467,7 +424,7 @@ player.on('error', (err) => {
   playNext();
 });
 
-async function enqueueSong(query, requestedBy, textChannel = null, options = {}) {
+async function enqueueSong(query, requestedBy, textChannel = null) {
   if (textChannel) activeChannel = textChannel;
   const trimmed = query.trim();
 
@@ -477,14 +434,13 @@ async function enqueueSong(query, requestedBy, textChannel = null, options = {})
       url: null,
       searchQuery: 'testtone',
       requestedBy,
-      playlistName: null,
       isDirectAudio: false,
       isToneTest: true,
       isAutoPlay: false
     };
     queue.push(track);
     if (!currentTrack && !isAdvancing) await playNext();
-    return { tracks: [track], playlistName: null };
+    return track;
   }
 
   if (isDirectAudioUrl(trimmed)) {
@@ -493,28 +449,19 @@ async function enqueueSong(query, requestedBy, textChannel = null, options = {})
       url: trimmed,
       searchQuery: trimmed,
       requestedBy,
-      playlistName: null,
       isDirectAudio: true,
       isToneTest: false,
       isAutoPlay: false
     };
     queue.push(track);
     if (!currentTrack && !isAdvancing) await playNext();
-    return { tracks: [track], playlistName: null };
+    return track;
   }
 
-  const resolved = await resolveSoundCloudInput(trimmed, requestedBy, options);
-  queue.push(...resolved.tracks);
+  const track = await resolveSingleTrack(trimmed, requestedBy);
+  queue.push(track);
   if (!currentTrack && !isAdvancing) await playNext();
-  return resolved;
-}
-
-function shuffleQueue() {
-  if (queue.length < 2) return queue.length;
-  const shuffled = shuffleArray(queue);
-  queue.length = 0;
-  queue.push(...shuffled);
-  return queue.length;
+  return track;
 }
 
 function setLoopMode(mode) {
@@ -561,7 +508,6 @@ module.exports = {
   enqueueSong,
   skipSong,
   stopMusic,
-  shuffleQueue,
   getQueueStatus,
   setLoopMode,
   setAutoPlay
