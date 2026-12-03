@@ -6,7 +6,7 @@ const {
 } = require('@discordjs/voice');
 const play = require('play-dl');
 const ffmpegPath = require('ffmpeg-static');
-const { attachAudioPlayer } = require('./voiceStay');
+const { attachAudioPlayer, getVoiceConnection } = require('./voiceStay');
 
 if (ffmpegPath) {
   process.env.FFMPEG_PATH = ffmpegPath;
@@ -14,7 +14,7 @@ if (ffmpegPath) {
 
 const player = createAudioPlayer({
   behaviors: {
-    noSubscriber: NoSubscriberBehavior.Pause
+    noSubscriber: NoSubscriberBehavior.Play
   }
 });
 
@@ -22,6 +22,17 @@ attachAudioPlayer(player);
 
 const queue = [];
 let currentTrack = null;
+
+async function ensureSoundCloudToken() {
+  try {
+    const clientID = await play.getFreeClientID();
+    if (clientID) {
+      await play.setToken({ soundcloud: { client_id: clientID } });
+    }
+  } catch (err) {
+    console.warn('[SoundCloud Token Warning]:', err.message);
+  }
+}
 
 async function playNext() {
   if (queue.length === 0) {
@@ -31,28 +42,44 @@ async function playNext() {
   }
 
   currentTrack = queue.shift();
+  console.log(`[Music] Attempting to play: ${currentTrack.title} (${currentTrack.url})`);
 
   try {
+    const connection = getVoiceConnection();
+    if (!connection) {
+      console.error('[Music] No active voice connection found!');
+      return;
+    }
+
     let resource;
 
     if (currentTrack.isDirectAudio) {
-      resource = createAudioResource(currentTrack.url);
+      resource = createAudioResource(currentTrack.url, { inlineVolume: true });
     } else {
+      await ensureSoundCloudToken();
       const streamInfo = await play.stream(currentTrack.url);
       resource = createAudioResource(streamInfo.stream, {
-        inputType: streamInfo.type
+        inputType: streamInfo.type,
+        inlineVolume: true
       });
     }
 
+    resource.volume?.setVolume(0.8);
     attachAudioPlayer(player);
     player.play(resource);
+    console.log(`[Music] Now streaming: ${currentTrack.title}`);
   } catch (err) {
-    console.error('[Music Stream Error]:', err);
+    console.error(`[Music Stream Error] Failed on "${currentTrack.title}":`, err);
     await playNext();
   }
 }
 
+player.on(AudioPlayerStatus.Playing, () => {
+  console.log('[AudioPlayer] Status changed to PLAYING');
+});
+
 player.on(AudioPlayerStatus.Idle, () => {
+  console.log('[AudioPlayer] Track finished, moving to next');
   playNext();
 });
 
@@ -93,6 +120,7 @@ async function enqueueSong(query, requestedBy) {
       return track;
     }
     if (validated === 'so_track') {
+      await ensureSoundCloudToken();
       const info = await play.soundcloud(trimmed);
       const track = {
         title: info.name,
@@ -106,10 +134,8 @@ async function enqueueSong(query, requestedBy) {
     }
   }
 
-  // 3. Song Name Search (searches SoundCloud first for reliable cloud streaming, then YouTube)
-  await play.getFreeClientID().then((clientID) => {
-    play.setToken({ soundcloud: { client_id: clientID } });
-  }).catch(() => {});
+  // 3. Search SoundCloud first (much more reliable on Railway than YouTube)
+  await ensureSoundCloudToken();
 
   const scResults = await play.search(trimmed, {
     source: { soundcloud: 'tracks' },
